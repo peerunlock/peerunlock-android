@@ -1,0 +1,8 @@
+<lint>
+    <!-- This archive probes for java.lang.ref.Cleaner with Class.forName and selects
+         JNA's Cleaner when absent. Lint cannot follow the generated runtime guard. -->
+    <issue id="NewApi">
+        <ignore path="build/peerunlock-mobile/kotlin/uniffi/peerunlock_mobile/peerunlock_mobile.kt"
+            regexp="java\.lang\.ref\.Cleaner.*#(create|register|clean)" />
+    </issue>
+</lint>

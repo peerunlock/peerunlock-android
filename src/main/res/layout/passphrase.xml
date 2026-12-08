@@ -1,0 +1,12 @@
+<org.peerunlock.android.SecretField xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:inputType="textPassword|textNoSuggestions"
+    android:imeOptions="actionDone|flagNoExtractUi|flagNoPersonalizedLearning"
+    android:singleLine="true"
+    android:saveEnabled="false"
+    android:allowUndo="false"
+    android:importantForAutofill="noExcludeDescendants"
+    android:longClickable="false"
+    android:maxLength="256"
+    android:hint="@string/passphrase" />
