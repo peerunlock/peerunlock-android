@@ -4,13 +4,13 @@ Unlock a pending LUKS request from an enrolled Android phone. PeerUnlock support
 
 ## Install
 
-Import the reviewed native archive once, then install the debug app on your selected adb device.
+If you already use PeerUnlock, carry over the key that signed your installed app before the first update. An in-place update preserves your identity and enrolled servers. [Development signing](CONTRIBUTING.md#development-signing)
+
+Connect your Android device, enable USB debugging and run this from the checkout.
 
 ```sh
 nix run .#install
 ```
-
-For an existing installation, use the same Android debug signing key. Uninstalling or clearing app data loses the enrolled identity. [Archive receipt and development workflow](CONTRIBUTING.md)
 
 ## Enroll and unlock
 

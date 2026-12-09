@@ -4,16 +4,15 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
 }
 
-val archive = providers.environmentVariable("PEERUNLOCK_MOBILE_ARCHIVE")
-    .map { file(it) }.orElse(layout.projectDirectory.file("vendor/peerunlock-mobile-android.tar.gz").asFile)
 val nativeInput = layout.buildDirectory.dir("peerunlock-mobile")
 
 val unpackMobile by tasks.registering(Sync::class) {
-    inputs.file(archive)
-    from(tarTree(resources.gzip(archive.get()))) {
+    val archive = providers.environmentVariable("PEERUNLOCK_MOBILE_ARCHIVE").get()
+    val contents = tarTree(resources.gzip(file(archive)))
+    from(contents) {
         include("kotlin/**", "jniLibs/**")
     }
-    from(tarTree(resources.gzip(archive.get()))) {
+    from(contents) {
         include("LICENSES.txt", "licenses/**")
         into("assets/peerunlock-mobile")
     }
@@ -33,9 +32,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
-    if (providers.gradleProperty("unsignedDebug").isPresent) {
-        buildTypes.getByName("debug").signingConfig = null
-    }
+    buildTypes.getByName("debug").signingConfig = null
     sourceSets.getByName("main") {
         java.srcDir(nativeInput.map { it.dir("kotlin") })
         jniLibs.srcDir(nativeInput.map { it.dir("jniLibs") })

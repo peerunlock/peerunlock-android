@@ -1,33 +1,26 @@
 # Development
 
-## Native input
+Run these commands from the checkout root.
 
-The application consumes the official PeerUnlock mobile library archive pinned in flake.nix. To adopt a new release, update its download URL and SHA-256 hash.
-
-Nix fetches and verifies the archive. Gradle consumes the supplied native libraries, generated Kotlin bindings and licensing material.
-
-## Ordinary workflow
-
-| Command | Result |
+| Command | Purpose |
 | --- | --- |
-| `nix build` | Qualified unsigned debug APK at `result/peerunlock-debug.apk` |
-| `nix flake check` | Same derivation runs host unit tests, Android lint, APK assembly and native payload checks |
-| `nix develop` | Interactive Android environment, also available through direnv |
-| `nix run .#install` | Signs a temporary APK with the local Android debug key and installs it with adb |
-| `nix run .#agent` | Starts the dedicated coding jail from this checkout on x86_64 Linux |
+| `nix build` | Build the unsigned APK at `result/peerunlock-debug.apk`. |
+| `nix flake check` | Run host unit tests and Android lint, and check the native libraries and notices in the APK. |
+| `nix develop` | Open a shell with Gradle, JDK 17, the Android SDK and the mobile archive. The supplied `.envrc` also supports direnv. |
+| `nix run .#update-deps` | Regenerate `package-deps.json` after a Maven dependency or tooling change. Review the diff and run the flake check. |
+| `nix run .#install` | Build, sign locally and install on the selected adb device. Set `ANDROID_SERIAL` to select among devices. |
+| `nix run ./tools/agents` | Launch the upstream coding jail for this checkout on x86_64 Linux. |
 
-Nix supplies Gradle 8.14.8, JDK 17, SDK Platform 35, Build Tools 35.0.0 and platform-tools 37.0.3. Using this SDK requires acceptance of its license. The build uses the Nixpkgs Gradle dependency cache. The shell and jail expose the same pinned Maven artifacts for targeted commands such as `gradle --offline testDebugUnitTest`. After changing dependencies or tooling, the maintainer can run `nix run .#update-deps` from the repository root, review `package-deps.json`, then run the root check.
+The package and checks replay the Nixpkgs Gradle MITM cache. Interactive Gradle uses Google Maven and Maven Central. Offline commands need a populated Gradle cache in the current environment.
 
-The installer uses `debug.keystore` in `ANDROID_USER_HOME` (defaults to `~/.android`) and creates the standard debug key on first use. Set `ANDROID_SERIAL` to choose between attached devices. A signing mismatch fails the update and preserves app data.
+## Native library
 
-## Agent and qualification
+To adopt a compatible PeerUnlock release, update the official archive URL and SHA-256 in the root flake’s `fetchurl`. Nix verifies the download and sets `PEERUNLOCK_MOBILE_ARCHIVE`. Gradle packages its Kotlin bindings, native libraries and license notices.
 
-The Linux launcher uses the PeerUnlock jailed-agents tooling. The jail mounts the current Android worktree, the pinned archive and build dependencies, plus a dedicated Codex profile and Gradle caches under `~/.local/share/peerunlock-android-agent/`. For a new profile, run `nix run .#agent -- login --device-auth`. Pasta supplies outbound networking in a separate namespace with host loopback and port forwarding disabled. USB devices, host adb keys, signing credentials and the Nix daemon stay outside. Keep any private credentials outside the checkout. The launcher requires unprivileged user namespaces and working pasta networking on the host.
+## Development signing
 
-Select qualification by change. Use the flake check for application and build changes. For changes to persistence, the maintainer can run `gradle connectedDebugAndroidTest` in the development shell on a disposable installation. Exercise affected lifecycle, connectivity or unlock behavior against the disposable lab. For documentation alone, check the affected commands and run `git diff --check`.
+The installer keeps its keystore at `${XDG_DATA_HOME:-$HOME/.local/share}/peerunlock-android/debug.keystore` on the maintainer’s machine. On first use it creates the key with `keytool`. Each install signs a temporary copy of the APK with `apksigner` and runs `adb install -r`. Back up the keystore privately for use after a machine change.
 
-At baseline `59284035331e917cefe43f27142cb3f129c0e034`, the maintainer performed authenticated Status and remote LUKS unlock from a physical Android phone over both local Wi-Fi and cellular connectivity against the disposable PeerUnlock lab. The selected transport path is unspecified in that evidence.
+**For an existing installation**, copy the keystore that signed the installed APK to that path before the first update, with file mode `0600`. The previous installer used `${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore` with alias `androiddebugkey` and the standard Android debug passwords. This preserves the certificate for future updates.
 
-## Secret handling
-
-Keep the masked passphrase field unsaved and screenshot-protected. The app disables field clipboard actions, autofill and undo, requests private IME handling, and wipes its mutable encoding buffers after the native binding copies the bytes. Android, input methods, the managed runtime and native libraries can retain temporary copies. Clearing editable text cannot guarantee erasure of its backing storage.
+Android rejects updates signed with a different certificate. If that happens, leave the app installed and restore the matching key before retrying. Uninstalling or clearing data loses the enrolled identity.

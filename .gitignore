@@ -2,7 +2,10 @@
 .kotlin/
 .direnv/
 build/
-vendor/
+*.tar.gz
+*.apk
+*.keystore
+*.jks
 local.properties
 .idea/
 *.iml
