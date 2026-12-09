@@ -2,7 +2,6 @@ package org.peerunlock.android
 
 import android.app.Application
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -20,7 +19,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
     private val identity = IdentityStore(app)
     private val store = ServerStore(app)
     val unlock = UnlockFlow(saved.get<ArrayList<String>>("submission"))
-    val statuses = mutableStateMapOf<String, String>()
+    private val checks = StatusChecks(viewModelScope)
     var servers by mutableStateOf(emptyList<SavedServer>())
         private set
     var publicId by mutableStateOf<String?>(null)
@@ -37,7 +36,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
     private var listVisible = true
     private var network: NetworkConfig? = null
     private var sessions: NetworkSessions? = null
-    private var query: Job? = null
+    private var unlockCheck: Job? = null
     private var promptSession: ClientSession? = null
 
     init { reload() }
@@ -99,14 +98,14 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
     }
 
     private fun interrupt() {
-        query?.cancel()
-        query = null
+        unlockCheck?.cancel()
+        unlockCheck = null
         unlock.interrupt()
         if (unlock.step is UnlockStep.Sending) cancelling = true
         promptSession = null
         sessions?.retire()
         sessions = null
-        statuses.clear()
+        checks.clear()
     }
 
     fun showList(visible: Boolean) {
@@ -119,6 +118,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
         if (e !is InaccessibleSeed) return connectionFailure(e)
         publicId = null
         identityError = true
+        checks.clear()
         sessions?.retire()
         sessions = null
         return "Installation identity inaccessible"
@@ -130,28 +130,18 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
         return sessions ?: NetworkSessions(identity, config).also { sessions = it }
     }
 
-    fun refresh() {
-        if (!foreground || !listVisible || storageError != null || loading || unlock.step != UnlockStep.Idle) return
-        query?.cancel()
-        statuses.clear()
-        if (servers.isEmpty()) return
+    fun refresh(server: SavedServer? = null) {
+        if (!foreground || !listVisible || loading || storageError != null || unlock.step != UnlockStep.Idle) return
+        if (servers.isEmpty() || (server != null && server !in servers)) return
         val pool = endpoints() ?: return
-        query = viewModelScope.launch {
-            for (server in servers) {
-                statuses[server.key] = "Checking…"
-                statuses[server.key] = try {
-                    pool.session(server.direct != null).status(server.target()).label
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    failure(e)
-                }
-                if (identityError) break
+        for (target in server?.let(::listOf) ?: servers) {
+            checks.refresh(target.key, ::failure) {
+                pool.session(target.direct != null).status(target.target()).label
             }
         }
     }
 
-    fun status(server: SavedServer) = statuses[server.key] ?: when {
+    fun status(server: SavedServer) = checks[server.key] ?: when {
         network == null -> "No active network"
         else -> "Unchecked"
     }
@@ -159,27 +149,27 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
     fun begin(server: SavedServer) {
         if (loading || !foreground || !listVisible || storageError != null || server !in servers || publicId == null) return
         val check = unlock.begin(server) ?: return
-        query?.cancel()
-        statuses.filterValues { it == "Checking…" }.keys.forEach(statuses::remove)
+        unlockCheck?.cancel()
         val pool = endpoints()
         if (pool == null) {
             unlock.failed(check, "No active network")
             return
         }
-        statuses[server.key] = "Checking…"
-        query = viewModelScope.launch {
+        checks.record(server.key, "Checking…")
+        unlockCheck = viewModelScope.launch {
             try {
                 val session = pool.session(server.direct != null)
                 val status = session.status(check.target)
                 if (unlock.step !== check) return@launch
-                statuses[server.key] = status.label
+                checks.record(server.key, status.label)
                 unlock.checked(check, status)
                 if (unlock.step is UnlockStep.Prompt) promptSession = session
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (unlock.step !== check) return@launch
                 val message = failure(e)
-                statuses[server.key] = message
+                checks.record(server.key, message)
                 unlock.failed(check, message)
             }
         }
@@ -197,7 +187,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
                 val message = sending.deliver(session, bytes)
                 unlock.finish(sending, message)
                 saved["submission"] = arrayListOf(prompt.check.server.name, message)
-                statuses.remove(prompt.check.server.key)
+                checks.record(prompt.check.server.key, null)
                 cancelling = false
             }
         } finally {
@@ -211,7 +201,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
 
     fun dismiss() {
         if (unlock.step is UnlockStep.Sending) return
-        query?.cancel()
+        unlockCheck?.cancel()
         promptSession = null
         unlock.dismiss()
         saved.remove<ArrayList<String>>("submission")

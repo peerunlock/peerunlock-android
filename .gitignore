@@ -6,3 +6,5 @@ vendor/
 local.properties
 .idea/
 *.iml
+/result
+/result-*

@@ -1,7 +1,7 @@
-# Development guidance
+# Android development boundaries
 
-Work in this Android checkout. Keep the application a single Kotlin/Compose project consuming the pinned local archive with standard Gradle source sets. Authentication, hybrid transport and the protocol belong to the shared client library. Keep verified pins, request binding, typed cancellation and single submission intact. Never export private seeds, save passphrases or surface secret-bearing diagnostics.
+Work in the authorized Android checkout. Use the existing Compose application and the matching hash-verified native archive. The shared library owns the authenticated protocol, transport verification and transaction outcomes. Keep fresh Status, the exact pinned target and request ID, explicit single submission, phase-aware cancellation and secure input intact. Use disposable credentials for tests.
 
-Use the Gradle wrapper. Agents may run available unprivileged host builds, JVM tests and static checks. The maintainer executes Nix, updates the lock when needed, and runs device or privileged qualification. Use disposable identities and dedicated test targets. Follow [the contributor workflow](CONTRIBUTING.md).
+Nix provides the toolchain, including Gradle. The maintainer runs Nix builds, flake checks, dependency-lock updates, the jail launcher, adb and device qualification. Agents may use available unprivileged host tools, including the supplied Gradle for offline host tests, compilation and lint. Keep Android signing keys, private identities, user Gradle configuration, device access and unrelated checkouts outside the jail. Keep generated libraries, APKs, caches and credentials out of Git.
 
-Keep generated bindings, libraries, APKs, local configuration and credentials outside Git. Register intentionally created source files with `git add --intent-to-add -- <paths>`. Run `git diff --check` and report exactly which checks ran. Leave commits, pushes, remote repository creation and release publication to the maintainer unless explicitly authorized.
+Select checks in proportion to the change. Register only intentionally created project files with `git add --intent-to-add -- <paths>`, run `git diff --check`, and report exactly what ran. Leave staging contents, commits, pushes, publication and physical lab operations to the maintainer. [Workflow and qualification](CONTRIBUTING.md)

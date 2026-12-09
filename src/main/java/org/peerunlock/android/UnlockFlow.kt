@@ -19,14 +19,14 @@ internal const val UNCONFIRMED =
     "Delivery unconfirmed. The server may have unlocked. Check it independently before another attempt."
 
 internal val UnlockOutcome.label get() = when (this) {
-    UnlockOutcome.OBSERVED_UNLOCKED -> "The daemon observed the disk mapping open. Verify boot completion independently."
-    UnlockOutcome.NEW_REQUEST -> "A new unlock request is pending. Start a fresh check before another attempt."
-    UnlockOutcome.STALE -> "The selected request has expired or changed."
-    UnlockOutcome.NO_PENDING -> "There is no pending unlock request."
-    UnlockOutcome.BUSY -> "The backend is handling another attempt."
-    UnlockOutcome.UNAVAILABLE -> "The unlock backend is unavailable."
+    UnlockOutcome.OBSERVED_UNLOCKED -> "Disk unlock observed. Boot completion is unverified."
+    UnlockOutcome.NEW_REQUEST -> "A new unlock request is pending."
+    UnlockOutcome.STALE -> "This request expired or changed."
+    UnlockOutcome.NO_PENDING -> "No pending unlock request."
+    UnlockOutcome.BUSY -> "Another attempt is in progress."
+    UnlockOutcome.UNAVAILABLE -> "Unlock backend unavailable."
     UnlockOutcome.UNSUPPORTED_PASSPHRASE -> "The backend cannot accept this passphrase."
-    UnlockOutcome.UNKNOWN -> "The daemon reported an unknown outcome. The server may have unlocked. Check it independently."
+    UnlockOutcome.UNKNOWN -> "Outcome unknown. The server may have unlocked. Check it independently."
     UnlockOutcome.DELIVERY_UNCONFIRMED -> UNCONFIRMED
 }
 
@@ -94,9 +94,9 @@ internal class UnlockFlow(restored: List<String>? = null) {
 
     fun interrupt() {
         when (val current = step) {
-            is UnlockStep.Checking -> failed(current, "Check interrupted. Start a fresh unlock when ready.")
+            is UnlockStep.Checking -> failed(current, "Status check interrupted.")
             is UnlockStep.Prompt -> step = UnlockStep.Result(current.check.server.name,
-                "Entry cancelled. Start a fresh unlock when ready.")
+                "Entry cancelled. Passphrase was not submitted.")
             else -> Unit // The original native submission owns its phase-specific result.
         }
     }

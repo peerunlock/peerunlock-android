@@ -1,33 +1,19 @@
-import java.security.MessageDigest
-
 plugins {
     id("com.android.application") version "8.10.1"
     id("org.jetbrains.kotlin.android") version "2.2.10"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
 }
 
-val archive = layout.projectDirectory.file("vendor/peerunlock-mobile-android.tar.gz")
-val archiveHash = "9222275ce1c8de168da17dad127c1b1118709699a7303c5975a570dd2487190e"
+val archive = providers.environmentVariable("PEERUNLOCK_MOBILE_ARCHIVE")
+    .map { file(it) }.orElse(layout.projectDirectory.file("vendor/peerunlock-mobile-android.tar.gz").asFile)
 val nativeInput = layout.buildDirectory.dir("peerunlock-mobile")
 
-val verifyMobileArchive by tasks.registering {
-    inputs.file(archive)
-    doLast {
-        val digest = MessageDigest.getInstance("SHA-256").digest(archive.asFile.readBytes())
-        check(digest.joinToString("") { "%02x".format(it) } == archiveHash) {
-            "Unexpected PeerUnlock mobile archive. Verify the source revision and archive receipt."
-        }
-    }
-}
-
 val unpackMobile by tasks.registering(Sync::class) {
-    dependsOn(verifyMobileArchive)
     inputs.file(archive)
-    inputs.property("sha256", archiveHash)
-    from(tarTree(resources.gzip(archive.asFile))) {
+    from(tarTree(resources.gzip(archive.get()))) {
         include("kotlin/**", "jniLibs/**")
     }
-    from(tarTree(resources.gzip(archive.asFile))) {
+    from(tarTree(resources.gzip(archive.get()))) {
         include("LICENSES.txt", "licenses/**")
         into("assets/peerunlock-mobile")
     }
@@ -46,6 +32,9 @@ android {
         versionName = "0.1-dev"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+    }
+    if (providers.gradleProperty("unsignedDebug").isPresent) {
+        buildTypes.getByName("debug").signingConfig = null
     }
     sourceSets.getByName("main") {
         java.srcDir(nativeInput.map { it.dir("kotlin") })
