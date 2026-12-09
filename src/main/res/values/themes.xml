@@ -1,0 +1,9 @@
+<resources>
+    <style name="PeerUnlockTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:dialogTheme">@style/PeerUnlockDialogTheme</item>
+    </style>
+    <style name="PeerUnlockDialogTheme" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:windowAnimationStyle">@android:style/Animation.Dialog</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+    </style>
+</resources>

@@ -9,18 +9,24 @@ import uniffi.peerunlock_mobile.RequestStatus
 import uniffi.peerunlock_mobile.Server
 import uniffi.peerunlock_mobile.UnlockOutcome
 
-internal val RequestStatus.label get() = when (this) {
-    RequestStatus.Unavailable -> "Backend unavailable"
-    RequestStatus.NotAwaiting -> "Not awaiting unlock"
-    is RequestStatus.Awaiting -> "Awaiting unlock"
-}
+internal data class UnlockResult(val status: ServerStatus, val detail: String)
+
+internal val UnlockOutcome.result get() = UnlockResult(when (this) {
+    UnlockOutcome.OBSERVED_UNLOCKED -> ServerStatus.Unlocked
+    UnlockOutcome.NEW_REQUEST -> ServerStatus.StillLocked
+    UnlockOutcome.UNKNOWN, UnlockOutcome.DELIVERY_UNCONFIRMED -> ServerStatus.Unconfirmed
+    UnlockOutcome.NO_PENDING -> ServerStatus.NoRequest
+    UnlockOutcome.STALE -> ServerStatus.RequestChanged
+    UnlockOutcome.BUSY -> ServerStatus.Busy
+    UnlockOutcome.UNAVAILABLE, UnlockOutcome.UNSUPPORTED_PASSPHRASE -> ServerStatus.UnlockUnavailable
+}, label)
 
 internal const val UNCONFIRMED =
     "Delivery unconfirmed. The server may have unlocked. Check it independently before another attempt."
 
 internal val UnlockOutcome.label get() = when (this) {
     UnlockOutcome.OBSERVED_UNLOCKED -> "Disk unlock observed. Boot completion is unverified."
-    UnlockOutcome.NEW_REQUEST -> "A new unlock request is pending."
+    UnlockOutcome.NEW_REQUEST -> "The server reported another pending passphrase request."
     UnlockOutcome.STALE -> "This request expired or changed."
     UnlockOutcome.NO_PENDING -> "No pending unlock request."
     UnlockOutcome.BUSY -> "Another attempt is in progress."
@@ -35,6 +41,14 @@ internal fun connectionFailure(e: Exception): String = when (e) {
     is ClientException.IdentityVerification -> "Server identity verification failed"
     is ClientException.KeyExchange -> "Required key exchange verification failed"
     is ClientException.Unauthorized -> "Client authorization failed"
+    is ClientException.UnexpectedAddress -> "Unexpected server address"
+    is ClientException.InvalidResponse -> "Invalid server response"
+    is ClientException.InvalidRequestId -> "Invalid unlock request ID"
+    is ClientException.InvalidPrivateKey -> "Invalid installation identity"
+    is ClientException.InvalidDns -> "Invalid DNS configuration"
+    is ClientException.Endpoint -> "Could not open the network endpoint"
+    is ClientException.Interrupted -> "Connection interrupted"
+    is ClientException.InvalidPassphrase -> "Invalid passphrase"
     is ClientException.InvalidPin -> "Invalid server ID"
     is ClientException.InvalidAddress -> "Invalid direct address"
     is ClientException.Cancelled -> "Cancelled"
@@ -48,22 +62,25 @@ internal sealed interface UnlockStep {
     class Checking(val server: SavedServer, val target: Server = server.target()) : UnlockStep
     class Prompt(val check: Checking, val request: ByteArray) : UnlockStep
     class Sending(val prompt: Prompt) : UnlockStep {
-        suspend fun deliver(session: ClientSessionInterface, bytes: ByteArray): String = try {
-            session.unlock(prompt.check.target, prompt.request, bytes).label
+        suspend fun deliver(session: ClientSessionInterface, bytes: ByteArray): UnlockResult = try {
+            session.unlock(prompt.check.target, prompt.request, bytes).result
         } catch (e: ClientException) {
             // The library raises typed exceptions only before submission.
-            "Passphrase was not submitted. ${connectionFailure(e)}."
+            UnlockResult(ServerStatus.NotSubmitted, "Passphrase was not submitted. ${connectionFailure(e)}.")
         } catch (_: Exception) {
-            UNCONFIRMED
+            UnlockResult(ServerStatus.Unconfirmed, UNCONFIRMED)
         }
     }
-    class Result(val name: String, val message: String) : UnlockStep
 }
 
-internal class UnlockFlow(restored: List<String>? = null) {
-    var step: UnlockStep by mutableStateOf(
-        restored?.firstOrNull()?.let { UnlockStep.Result(it, restored.getOrNull(1) ?: UNCONFIRMED) } ?: UnlockStep.Idle
-    )
+internal val UnlockStep.entryServer: SavedServer? get() = when (this) {
+    is UnlockStep.Checking -> server
+    is UnlockStep.Prompt -> check.server
+    UnlockStep.Idle, is UnlockStep.Sending -> null
+}
+
+internal class UnlockFlow {
+    var step: UnlockStep by mutableStateOf(UnlockStep.Idle)
         private set
 
     fun begin(server: SavedServer): UnlockStep.Checking? {
@@ -75,12 +92,8 @@ internal class UnlockFlow(restored: List<String>? = null) {
         if (step !== check) return
         step = when (status) {
             is RequestStatus.Awaiting -> UnlockStep.Prompt(check, status.requestId.copyOf())
-            else -> UnlockStep.Result(check.server.name, status.label)
+            else -> UnlockStep.Idle
         }
-    }
-
-    fun failed(check: UnlockStep.Checking, message: String) {
-        if (step === check) step = UnlockStep.Result(check.server.name, message)
     }
 
     fun take(prompt: UnlockStep.Prompt): UnlockStep.Sending? {
@@ -88,20 +101,14 @@ internal class UnlockFlow(restored: List<String>? = null) {
         return UnlockStep.Sending(prompt).also { step = it }
     }
 
-    fun finish(sending: UnlockStep.Sending, message: String) {
-        if (step === sending) step = UnlockStep.Result(sending.prompt.check.server.name, message)
+    fun finish(sending: UnlockStep.Sending): Boolean {
+        if (step !== sending) return false
+        step = UnlockStep.Idle
+        return true
     }
 
     fun interrupt() {
-        when (val current = step) {
-            is UnlockStep.Checking -> failed(current, "Status check interrupted.")
-            is UnlockStep.Prompt -> step = UnlockStep.Result(current.check.server.name,
-                "Entry cancelled. Passphrase was not submitted.")
-            else -> Unit // The original native submission owns its phase-specific result.
-        }
-    }
-
-    fun dismiss() {
+        // Only the native submission can settle Sending.
         if (step !is UnlockStep.Sending) step = UnlockStep.Idle
     }
 }

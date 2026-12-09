@@ -17,12 +17,11 @@ class UnlockFlowTest {
             val flow = UnlockFlow()
             val check = flow.begin(server)!!
             flow.checked(check, status)
-            assertEquals(status.label, (flow.step as UnlockStep.Result).message)
+            assertSame(UnlockStep.Idle, flow.step)
         }
         val flow = UnlockFlow()
         val first = flow.begin(server)!!
         flow.interrupt()
-        flow.dismiss()
         val next = flow.begin(server)!!
         flow.checked(first, RequestStatus.Awaiting(ByteArray(16)))
         assertSame(next, flow.step)
@@ -48,8 +47,10 @@ class UnlockFlowTest {
             assertSame(bytes, input)
             UnlockOutcome.NEW_REQUEST
         }
-        flow.finish(sending, sending.deliver(session, bytes))
-        assertEquals(UnlockOutcome.NEW_REQUEST.label, (flow.step as UnlockStep.Result).message)
+        assertEquals(ServerStatus.StillLocked, sending.deliver(session, bytes).status)
+        assertTrue(flow.finish(sending))
+        assertFalse(flow.finish(sending))
+        assertSame(UnlockStep.Idle, flow.step)
         assertNull(flow.take(prompt))
         assertEquals(1, calls)
     }
@@ -66,12 +67,12 @@ class UnlockFlowTest {
             }
             assertFalse(transaction.isCompleted)
             flow.interrupt()
-            flow.dismiss()
             assertSame(sending, flow.step)
             assertNull(flow.begin(server))
             releaseReply.complete(Unit)
-            flow.finish(sending, transaction.await())
-            return (flow.step as UnlockStep.Result).message
+            val result = transaction.await()
+            assertTrue(flow.finish(sending))
+            return result.detail
         }
         assertTrue(afterInterrupt { throw ClientException.Cancelled("test") }.contains("not submitted"))
         assertEquals(UNCONFIRMED, afterInterrupt { UnlockOutcome.DELIVERY_UNCONFIRMED })
@@ -88,11 +89,47 @@ class UnlockFlowTest {
         val prompt = flow.step as UnlockStep.Prompt
         flow.interrupt()
         assertNull(flow.take(prompt))
-        val restored = UnlockFlow(listOf(server.name))
-        assertEquals(UNCONFIRMED, (restored.step as UnlockStep.Result).message)
+        val restored = UnlockFlow()
         assertNull(restored.take(prompt))
-        assertEquals(UnlockOutcome.STALE.label,
-            (UnlockFlow(listOf(server.name, UnlockOutcome.STALE.label)).step as UnlockStep.Result).message)
+        runBlocking {
+            val checks = StatusChecks(this)
+            val marker = listOf(server.key, server.pin)
+            checks.restoreInterruptedSubmission(listOf(server.copy(pin = "ab".repeat(32))), marker)
+            assertNull(checks.outcome(server.key))
+            checks.restoreInterruptedSubmission(listOf(server), marker)
+            assertEquals(UNCONFIRMED, checks.outcome(server.key)?.detail)
+        }
+    }
+
+    @Test fun preSubmissionRejectionsAreDistinctFromUnconfirmedDelivery() = runBlocking {
+        val check = UnlockStep.Checking(server)
+        val sending = UnlockStep.Sending(UnlockStep.Prompt(check, ByteArray(16)))
+        val failures = listOf(ClientException.InvalidPassphrase("private"), ClientException.InvalidResponse("private"),
+            ClientException.UnexpectedAddress("private"), ClientException.IdentityVerification("private"),
+            ClientException.Unauthorized("private"), ClientException.Unreachable("private"))
+        val messages = failures.map { failure ->
+            sending.deliver(fixture { _, _, _ -> throw failure }, byteArrayOf(1)).also {
+                assertEquals(ServerStatus.NotSubmitted, it.status)
+            }.detail
+        }
+        assertEquals(failures.size, messages.distinct().size)
+        assertTrue(messages.all { "not submitted" in it && "private" !in it && it != UNCONFIRMED })
+    }
+
+    @Test fun onlyCheckingAndPromptOwnAnEntryWindow() {
+        val flow = UnlockFlow()
+        assertNull(flow.step.entryServer)
+        val check = flow.begin(server)!!
+        assertSame(server, check.entryServer)
+        flow.checked(check, RequestStatus.Awaiting(ByteArray(16)))
+        val prompt = flow.step as UnlockStep.Prompt
+        assertSame(server, prompt.entryServer)
+        val sending = flow.take(prompt)!!
+        assertNull(sending.entryServer)
+        flow.interrupt()
+        assertSame(sending, flow.step)
+        flow.finish(sending)
+        assertNull(flow.step.entryServer)
     }
 
     @Test fun secretEncodingChecksBytesWithoutTruncation() {

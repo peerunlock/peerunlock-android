@@ -1,69 +1,115 @@
 package org.peerunlock.android
 
-import android.content.ClipData
-import android.content.ClipboardManager
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import java.util.UUID
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PeerUnlockApp(model: PeerModel) {
-    var identityOpen by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf(false) }
-    var original by remember { mutableStateOf<SavedServer?>(null) }
-    LaunchedEffect(identityOpen, editing) { model.showList(!identityOpen && !editing) }
-    Surface(Modifier.fillMaxSize()) {
-        Column(Modifier.safeDrawingPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("PeerUnlock", style = MaterialTheme.typography.headlineMedium)
-                TextButton(onClick = { identityOpen = true }) {
-                    Text("Identity")
+    val close = { model.showDialog(null) }
+    val lifecycle = (LocalActivity.current as LifecycleOwner).lifecycle
+    val clock = produceState(System.currentTimeMillis(), lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                model.expireSuccesses()
+                value = System.currentTimeMillis()
+                delay(1000)
+            }
+        }
+    }
+    var revealed by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var revealedKey by remember { mutableStateOf<String?>(null) }
+    var root by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val available = !model.loading && model.unlock.step == UnlockStep.Idle
+    fun open(dialog: ListDialog) {
+        revealed = null
+        model.showDialog(dialog)
+    }
+    Scaffold(modifier = Modifier.onGloballyPositioned { root = it }.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val row = revealed
+            val point = root?.localToRoot(down.position)
+            if (row != null && (!row.isAttached || point == null || !row.boundsInRoot().contains(point))) revealed = null
+        }
+    },
+        topBar = {
+            TopAppBar(title = { Text("PeerUnlock") }, actions = {
+                FilledTonalButton(onClick = { open(ListDialog.Identity) }, enabled = available, modifier = Modifier.padding(end = 12.dp)) { Text("Identity") }
+            })
+        },
+        floatingActionButton = {
+            if (available && model.storageError == null) {
+                ExtendedFloatingActionButton(onClick = { open(ListDialog.Editor(null)) },
+                    icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("Add server") })
+            }
+        },
+    ) { padding ->
+        PullToRefreshBox(isRefreshing = model.pullRefreshing, onRefresh = { model.refreshAll(pulled = true) },
+            modifier = Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
+            val groups = groupServers(model.servers, model::status, model::awaiting)
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 80.dp)) {
+                if (model.publicId == null && !model.loading) item {
+                    TextButton(onClick = { open(ListDialog.Identity) }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                        Text(if (model.identityError) "Identity inaccessible" else "Create enrollment identity")
+                    }
                 }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !model.loading && model.storageError == null, onClick = {
-                    original = null
-                    editing = true
-                }) { Text("Add server") }
-                OutlinedButton(enabled = !model.loading, onClick = { model.refresh() }) { Text("Refresh all") }
-            }
-            if (model.publicId == null && !model.loading) {
-                TextButton(onClick = { identityOpen = true }) {
-                    Text(if (model.identityError) "Identity inaccessible" else "Create enrollment identity")
+                model.storageError?.let { message ->
+                    item {
+                        Column(Modifier.padding(horizontal = 16.dp)) {
+                            Text(message, color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = { model.reload() }) { Text("Reload") }
+                        }
+                    }
                 }
-            }
-            model.storageError?.let {
-                Text(it, color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = { model.reload() }) { Text("Reload") }
-            }
-            Spacer(Modifier.height(16.dp))
-            if (model.servers.isEmpty() && model.storageError == null && !model.loading) {
-                Text("Add a server with its independently verified public ID.")
-            }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(model.servers, key = { it.key }) { server ->
-                    OutlinedCard(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(16.dp)) {
-                            Text(server.name, style = MaterialTheme.typography.titleLarge)
-                            Text(model.status(server), style = MaterialTheme.typography.bodyMedium)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(enabled = model.publicId != null && !model.loading,
-                                    onClick = { model.refresh(server) }) { Text("Refresh") }
-                                TextButton(enabled = model.publicId != null && !model.loading,
-                                    onClick = { model.begin(server) }) { Text("Unlock") }
-                                TextButton(enabled = !model.loading && model.storageError == null,
-                                    onClick = { original = server; editing = true }) { Text("Details") }
+                if (model.servers.isEmpty() && model.storageError == null && !model.loading) item {
+                    Text("Tap Add server to add your first server.", Modifier.padding(16.dp))
+                }
+                groups.values.forEach { servers ->
+                    itemsIndexed(servers, key = { _, server -> server.key }) { index, server ->
+                        val top = if (index == 0) 18.dp else 0.dp
+                        val bottom = if (index == servers.lastIndex) 18.dp else 0.dp
+                        val awaiting = model.awaiting(server)
+                        val status = model.status(server)
+                        Surface(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = if (index == 0) 8.dp else 0.dp),
+                            shape = RoundedCornerShape(top, top, bottom, bottom),
+                            color = MaterialTheme.colorScheme.surfaceContainer) {
+                            Column {
+                                ServerRow(server, status, model.rowTime(server, status), clock, model.checking(server), available,
+                                    awaiting, revealed?.isAttached == true && revealedKey == server.key,
+                                    reveal = { revealed = it; revealedKey = server.key },
+                                    onTap = {
+                                        revealed = null
+                                        if (model.publicId == null) open(ListDialog.Identity)
+                                        else model.tap(server, awaiting)
+                                    },
+                                    details = { open(ListDialog.Editor(server)) },
+                                    remove = { open(ListDialog.Remove(server)) },
+                                    cancelling = model.cancelling, stopWaiting = model::cancelSubmission)
+                                if (index < servers.lastIndex) HorizontalDivider(Modifier.padding(start = 66.dp))
                             }
                         }
                     }
@@ -71,94 +117,21 @@ internal fun PeerUnlockApp(model: PeerModel) {
             }
         }
     }
-    if (identityOpen) IdentityDialog(model) { identityOpen = false }
-    if (editing) ServerEditor(original, { editing = false }, { next, confirmed ->
-        model.save(original, next, confirmed)
-        editing = false
-    }, {
-        original?.let(model::remove)
-        editing = false
-    })
 
-    UnlockDialog(model)
-}
-
-@Composable
-private fun IdentityDialog(model: PeerModel, close: () -> Unit) {
-    val context = LocalContext.current
-    val id = model.publicId
-    var copied by remember(id) { mutableStateOf(false) }
-    AlertDialog(onDismissRequest = close, title = { Text("Client identity") },
-        text = {
-            when {
-                model.loading -> Text("Loading…")
-                model.identityError -> Text("Identity inaccessible. Retry loading it, or revoke the old ID before reinstalling.")
-                id == null -> Text("Create an identity to enroll this installation on your servers.")
-                else -> Text(id, fontFamily = FontFamily.Monospace)
+    when (val dialog = model.dialog) {
+        null -> Unit
+        ListDialog.Identity -> IdentityDialog(model, close)
+        is ListDialog.Editor -> key(dialog) {
+            ServerEditor(dialog.original, dialog.original?.let(model::diagnostics), close) { server, confirmed ->
+                model.save(dialog.original, server, confirmed)
             }
-        },
-        confirmButton = { TextButton(onClick = close) { Text("Close") } },
-        dismissButton = {
-            if (!model.loading) {
-                when {
-                    model.identityError -> TextButton(onClick = { model.reload() }) { Text("Retry") }
-                    id == null -> TextButton(onClick = { model.reload(create = true) }) { Text("Create identity") }
-                    else -> TextButton(onClick = {
-                        context.getSystemService(ClipboardManager::class.java)
-                            .setPrimaryClip(ClipData.newPlainText("PeerUnlock public ID", id))
-                        copied = true
-                    }) { Text(if (copied) "Copied" else "Copy") }
-                }
-            }
-        })
-}
-
-@Composable
-private fun ServerEditor(original: SavedServer?, dismiss: () -> Unit,
-                         save: (SavedServer, Boolean) -> Unit, remove: () -> Unit) {
-    val key = remember { original?.key ?: UUID.randomUUID().toString() }
-    var name by remember { mutableStateOf(original?.name.orEmpty()) }
-    var pin by remember { mutableStateOf(original?.pin.orEmpty()) }
-    var direct by remember { mutableStateOf(original?.direct.orEmpty()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var confirm by remember { mutableStateOf<SavedServer?>(null) }
-    var deleting by remember { mutableStateOf(false) }
-    val change = confirm
-    when {
-        change != null && original != null -> AlertDialog(onDismissRequest = { confirm = null },
-            title = { Text("Replace server identity?") }, text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("Current public ID"); Text(original.pin, fontFamily = FontFamily.Monospace)
-                    Text("New public ID"); Text(change.pin, fontFamily = FontFamily.Monospace)
-                    Text("Verify the new ID independently before accepting it.")
-                }
-            }, confirmButton = { TextButton(onClick = { save(change, true) }) { Text("Replace ID") } },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Back") } })
-        deleting -> AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Remove ${original?.name}?") },
-            text = { Text("This removes the saved server and its pin from this device.") },
-            confirmButton = { TextButton(onClick = remove) { Text("Remove") } },
-            dismissButton = { TextButton(onClick = { deleting = false }) { Text("Back") } })
-        else -> AlertDialog(onDismissRequest = dismiss, title = { Text(if (original == null) "Add server" else "Server details") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (original != null) {
-                        Text(original.pin.take(10) + "…" + original.pin.takeLast(10), fontFamily = FontFamily.Monospace)
-                    }
-                    OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Friendly name") })
-                    OutlinedTextField(pin, { pin = it }, label = { Text("Verified public ID") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii))
-                    OutlinedTextField(direct, { direct = it }, singleLine = true,
-                        label = { Text("Direct IP and port (optional)") })
-                    Text("Leave the address empty to use discovery and relays.")
-                    if (original != null) TextButton(onClick = { deleting = true }) { Text("Remove server") }
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                }
-            }, confirmButton = { Button(onClick = {
-                val next = SavedServer(key, name.trim(), pin.trim(), direct.trim().ifEmpty { null })
-                try {
-                    next.validate()
-                    if (original != null && original.pin != next.pin) confirm = next else save(next, false)
-                } catch (e: IllegalArgumentException) { error = e.message }
-            }) { Text("Save") } }, dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } })
+        }
+        is ListDialog.Remove -> AlertDialog(onDismissRequest = close,
+            title = { Text("Remove server?") },
+            text = { Text("Remove ${dialog.server.name} and its saved public ID from this device?",
+                Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { model.remove(dialog.server) }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
     }
+    UnlockDialog(model)
 }

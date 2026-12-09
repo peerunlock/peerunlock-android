@@ -1,6 +1,7 @@
 package org.peerunlock.android
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -14,12 +15,23 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.peerunlock_mobile.ClientSession
+import uniffi.peerunlock_mobile.ClientException
+import java.text.DateFormat
+import java.util.Date
+
+internal sealed interface ListDialog {
+    data object Identity : ListDialog
+    class Editor(val original: SavedServer?) : ListDialog
+    class Remove(val server: SavedServer) : ListDialog
+}
 
 internal class PeerModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
     private val identity = IdentityStore(app)
     private val store = ServerStore(app)
-    val unlock = UnlockFlow(saved.get<ArrayList<String>>("submission"))
-    private val checks = StatusChecks(viewModelScope)
+    val unlock = UnlockFlow()
+    private val checks = StatusChecks(viewModelScope, elapsedMillis = SystemClock::elapsedRealtime)
+
+    fun expireSuccesses() = checks.expireSuccesses()
     var servers by mutableStateOf(emptyList<SavedServer>())
         private set
     var publicId by mutableStateOf<String?>(null)
@@ -33,9 +45,13 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
     var cancelling by mutableStateOf(false)
         private set
     private var foreground = false
-    private var listVisible = true
+    var dialog by mutableStateOf<ListDialog?>(null)
+        private set
+    val pullRefreshing get() = checks.pullRefreshing
     private var network: NetworkConfig? = null
-    private var sessions: NetworkSessions? = null
+    private var disconnected by mutableStateOf(false)
+    private var pollSessions: NetworkSessions? = null
+    private var unlockSessions: NetworkSessions? = null
     private var unlockCheck: Job? = null
     private var promptSession: ClientSession? = null
 
@@ -57,6 +73,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
             }
             try {
                 servers = withContext(Dispatchers.IO) { store.list() }
+                restoreInterruptedSubmission()
                 storageError = null
             } catch (_: Exception) {
                 servers = emptyList()
@@ -64,113 +81,161 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
             } finally {
                 loading = false
             }
-            refresh()
+            updatePolling()
         }
     }
 
+    private fun restoreInterruptedSubmission() {
+        val marker = saved.remove<ArrayList<String>>("pendingTarget") ?: return
+        checks.restoreInterruptedSubmission(servers, marker)
+    }
+
     fun save(original: SavedServer?, next: SavedServer, confirmed: Boolean) =
-        changeServers { store.save(original, next, confirmed) }
+        changeServers(next.key, clearOutcome = original?.pin != next.pin) { store.save(original, next, confirmed) }
 
-    fun remove(server: SavedServer) = changeServers { store.remove(server) }
+    fun remove(server: SavedServer) = changeServers(server.key, clearOutcome = true) { store.remove(server) }
 
-    private fun changeServers(change: () -> Unit) {
+    private fun changeServers(key: String, clearOutcome: Boolean, change: () -> Unit) {
         if (loading || unlock.step != UnlockStep.Idle) return
         loading = true
+        dialog = null
         interrupt()
+        checks.record(key, null)
         viewModelScope.launch {
             try {
                 servers = withContext(Dispatchers.IO) { change(); store.list() }
+                if (clearOutcome) checks.forgetOutcome(key)
                 storageError = null
             } catch (_: Exception) {
                 servers = emptyList()
                 storageError = "The server list could not be updated. Reload it before editing."
             } finally { loading = false }
-            refresh()
+            updatePolling()
         }
     }
 
-    fun environment(active: Boolean, config: NetworkConfig?) {
+    fun environment(active: Boolean, config: NetworkConfig?, disconnected: Boolean = false) {
+        // A pending link-properties callback is not evidence that every server lost reachability.
+        if (active) this.disconnected = disconnected
         if (active == foreground && config == network) return
         foreground = active
         network = config
         interrupt()
-        refresh()
+        updatePolling()
     }
 
-    private fun interrupt() {
+    private fun interrupt(reportEntryCancellation: Boolean = true) {
         unlockCheck?.cancel()
         unlockCheck = null
+        val entry = unlock.step as? UnlockStep.Prompt
+        if (reportEntryCancellation && entry != null) checks.recordOutcome(entry.check.server.key,
+            UnlockResult(ServerStatus.NotSubmitted, "Entry cancelled before submission."))
         unlock.interrupt()
         if (unlock.step is UnlockStep.Sending) cancelling = true
         promptSession = null
-        sessions?.retire()
-        sessions = null
-        checks.clear()
+        unlockSessions?.retire()
+        unlockSessions = null
+        stopPolling()
     }
 
-    fun showList(visible: Boolean) {
-        if (listVisible == visible) return
-        listVisible = visible
-        if (visible) refresh() else interrupt()
+    private fun stopPolling() {
+        checks.stop()
+        pollSessions?.retire()
+        pollSessions = null
     }
 
-    private fun failure(e: Exception): String {
-        if (e !is InaccessibleSeed) return connectionFailure(e)
+    fun showDialog(next: ListDialog?) {
+        if (unlock.step != UnlockStep.Idle) return
+        dialog = next
+    }
+
+    private fun failure(e: Exception): ServerStatus {
+        if (e !is InaccessibleSeed) return statusFailure(e)
         publicId = null
         identityError = true
-        checks.clear()
-        sessions?.retire()
-        sessions = null
-        return "Installation identity inaccessible"
+        stopPolling()
+        return ServerStatus.Error("Installation identity inaccessible")
     }
 
-    private fun endpoints(): NetworkSessions? {
-        val config = network ?: return null
-        if (!foreground || publicId == null) return null
-        return sessions ?: NetworkSessions(identity, config).also { sessions = it }
-    }
-
-    fun refresh(server: SavedServer? = null) {
-        if (!foreground || !listVisible || loading || storageError != null || unlock.step != UnlockStep.Idle) return
-        if (servers.isEmpty() || (server != null && server !in servers)) return
-        val pool = endpoints() ?: return
-        for (target in server?.let(::listOf) ?: servers) {
-            checks.refresh(target.key, ::failure) {
-                pool.session(target.direct != null).status(target.target()).label
-            }
-        }
-    }
-
-    fun status(server: SavedServer) = checks[server.key] ?: when {
-        network == null -> "No active network"
-        else -> "Unchecked"
-    }
-
-    fun begin(server: SavedServer) {
-        if (loading || !foreground || !listVisible || storageError != null || server !in servers || publicId == null) return
-        val check = unlock.begin(server) ?: return
-        unlockCheck?.cancel()
-        val pool = endpoints()
-        if (pool == null) {
-            unlock.failed(check, "No active network")
+    private fun updatePolling() {
+        val config = network
+        if (!foreground || config == null || loading || storageError != null ||
+            publicId == null || servers.isEmpty() || unlock.step != UnlockStep.Idle) {
+            stopPolling()
             return
         }
-        checks.record(server.key, "Checking…")
+        if (pollSessions == null) pollSessions = NetworkSessions(identity, config)
+        checks.start { refreshAll() }
+    }
+
+    fun refreshAll(pulled: Boolean = false) {
+        val pool = pollSessions ?: return
+        checks.refreshAll(servers, pulled, ::failure) { server ->
+            pool.session(server.direct != null).status(server.target()).rowStatus
+        }
+    }
+
+    fun checking(server: SavedServer) = checks.rowProgress(server.key)
+
+    fun awaiting(server: SavedServer) = reachability(server) == ServerStatus.Awaiting
+
+    fun rowTime(server: SavedServer, status: ServerStatus) = checks.rowTime(server.key, status)
+
+    fun diagnostics(server: SavedServer): String {
+        val times = checks.times(server.key)
+        val format = DateFormat.getDateTimeInstance()
+        fun line(label: String, millis: Long?) = millis?.let { "$label: ${format.format(Date(it))}" }
+        return listOfNotNull(checks.outcome(server.key)?.detail, "Latest status: ${reachability(server).label}",
+            line("Last status check", times.check), line("Last unlock attempt", times.attempt),
+            line("Last unlock outcome", times.outcome.takeUnless { checks.outcome(server.key)?.status == ServerStatus.Unlocked }),
+            line("Last successful unlock", times.success)).joinToString("\n")
+    }
+
+    fun status(server: SavedServer): ServerStatus {
+        val sending = unlock.step as? UnlockStep.Sending
+        if (sending?.prompt?.check?.server == server) return ServerStatus.Unlocking
+        return checks.visibleOutcome(server.key) ?: reachability(server)
+    }
+
+    private fun reachability(server: SavedServer): ServerStatus = when {
+        identityError -> ServerStatus.Error("Identity inaccessible")
+        publicId == null -> ServerStatus.Unchecked
+        disconnected -> ServerStatus.Error("No active network")
+        else -> checks[server.key]
+    }
+
+    fun tap(server: SavedServer, awaiting: Boolean) {
+        val pool = pollSessions ?: return
+        if (server !in servers) return
+        if (!awaiting || !this.awaiting(server)) {
+            checks.refresh(server.key, ::failure) {
+                pool.session(server.direct != null).status(server.target()).rowStatus
+            }
+            return
+        }
+        val config = network ?: return
+        val check = unlock.begin(server) ?: return
+        stopPolling()
+        // Retirement cancels pending work on a session. Give the transaction its own
+        // session so even a late poll shutdown cannot cancel the fresh check or send.
+        val transaction = NetworkSessions(identity, config)
+        unlockSessions = transaction
         unlockCheck = viewModelScope.launch {
             try {
-                val session = pool.session(server.direct != null)
+                val session = transaction.session(server.direct != null)
                 val status = session.status(check.target)
                 if (unlock.step !== check) return@launch
-                checks.record(server.key, status.label)
+                checks.record(server.key, status.rowStatus)
                 unlock.checked(check, status)
-                if (unlock.step is UnlockStep.Prompt) promptSession = session
+                if (unlock.step is UnlockStep.Prompt) promptSession = session else endTransaction()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (unlock.step !== check) return@launch
                 val message = failure(e)
-                checks.record(server.key, message)
-                unlock.failed(check, message)
+                if (e !is ClientException.Cancelled && e !is InaccessibleSeed) checks.record(server.key, message)
+                unlock.interrupt()
+                endTransaction()
             }
         }
     }
@@ -180,19 +245,29 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
             val session = promptSession ?: return
             if (!foreground || bytes.size !in 1..255) return
             val sending = unlock.take(prompt) ?: return
+            checks.recordAttempt(prompt.check.server.key)
             promptSession = null
-            saved["submission"] = arrayListOf(prompt.check.server.name)
+            saved["pendingTarget"] = arrayListOf(prompt.check.server.key, prompt.check.server.pin)
             // In this pinned binding, unlock lowers bytes synchronously before its first suspension.
             viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                val message = sending.deliver(session, bytes)
-                unlock.finish(sending, message)
-                saved["submission"] = arrayListOf(prompt.check.server.name, message)
-                checks.record(prompt.check.server.key, null)
-                cancelling = false
+                val result = sending.deliver(session, bytes)
+                if (unlock.finish(sending)) {
+                    checks.recordOutcome(prompt.check.server.key, result)
+                    saved.remove<ArrayList<String>>("pendingTarget")
+                    cancelling = false
+                    endTransaction()
+                }
             }
         } finally {
             bytes.fill(0)
         }
+    }
+
+    private fun endTransaction() {
+        promptSession = null
+        unlockSessions?.retire()
+        unlockSessions = null
+        updatePolling()
     }
 
     fun cancelSubmission() {
@@ -201,11 +276,8 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
 
     fun dismiss() {
         if (unlock.step is UnlockStep.Sending) return
-        unlockCheck?.cancel()
-        promptSession = null
-        unlock.dismiss()
-        saved.remove<ArrayList<String>>("submission")
-        refresh()
+        interrupt(reportEntryCancellation = false)
+        updatePolling()
     }
 
     override fun onCleared() {
