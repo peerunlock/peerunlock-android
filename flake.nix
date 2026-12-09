@@ -21,16 +21,11 @@
             toolsVersion = null;
           }).androidsdk;
           sdkRoot = "${sdk}/libexec/android-sdk";
-          archive = pkgs.fetchurl {
-            url = "https://github.com/peerunlock/peerunlock/releases/download/v0.1.2/peerunlock-mobile-v0.1.2-android.tar.gz";
-            hash = "sha256-Q7EduoD+klDKjdItPHjHWFD4TJyFmLLRKuiuI6qr+/M=";
-          };
           tools = [ jdk gradle sdk ];
           env = {
             ANDROID_HOME = sdkRoot;
             JAVA_HOME = jdk.home;
             GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdkRoot}/build-tools/35.0.0/aapt2";
-            PEERUNLOCK_MOBILE_ARCHIVE = toString archive;
           };
           apk = pkgs.callPackage ./package.nix { inherit gradle tools env; };
           shell = pkgs.mkShell (env // { packages = tools; });

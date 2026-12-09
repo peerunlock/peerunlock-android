@@ -21,16 +21,11 @@
         jailedCodex = jailed-agents.lib.${system}.makeJailedCodex {
           extraPkgs = android.nativeBuildInputs;
 
-          extraReadonlyDirs = [
-            android.PEERUNLOCK_MOBILE_ARCHIVE
-          ];
-
           env = {
             inherit (android)
               JAVA_HOME
               ANDROID_HOME
-              GRADLE_OPTS
-              PEERUNLOCK_MOBILE_ARCHIVE;
+              GRADLE_OPTS;
           };
         };
       in

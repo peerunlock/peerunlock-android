@@ -5,10 +5,16 @@ plugins {
 }
 
 val nativeInput = layout.buildDirectory.dir("peerunlock-mobile")
+val mobileArchive by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
 
 val unpackMobile by tasks.registering(Sync::class) {
-    val archive = providers.environmentVariable("PEERUNLOCK_MOBILE_ARCHIVE").get()
-    val contents = tarTree(resources.gzip(file(archive)))
+    val contents = mobileArchive.elements.map { archive ->
+        tarTree(resources.gzip(archive.single().asFile))
+    }
     from(contents) {
         include("kotlin/**", "jniLibs/**")
     }
@@ -52,6 +58,7 @@ kotlin { jvmToolchain(17) }
 tasks.named("preBuild") { dependsOn(unpackMobile) }
 
 dependencies {
+    mobileArchive("org.peerunlock:peerunlock-mobile:0.1.2@tar.gz")
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.10.1")

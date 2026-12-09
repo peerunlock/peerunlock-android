@@ -745,6 +745,11 @@
    "gz": "sha256-v2rB254avz2jr5BsBiBm0xSIgLqtgKFhrn+qR/cJgNM="
   }
  },
+ "https://github.com": {
+  "peerunlock/peerunlock/releases/download/v0.1.2/peerunlock-mobile-v0.1.2-android": {
+   "tar.gz": "sha256-Q7EduoD+klDKjdItPHjHWFD4TJyFmLLRKuiuI6qr+/M="
+  }
+ },
  "https://maven.google.com": {
   "androidx/activity/group-index": {
    "xml": "sha256-AkMgYEHPJ9kkrrhCfyWJDvuqIYieiaX4dcvB/2MHqKE="

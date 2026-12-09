@@ -1,6 +1,6 @@
 # Android development boundaries
 
-Work from the PeerUnlock Android checkout with the supplied Gradle, Android SDK and verified mobile archive. Keep fresh Status, the exact pinned target and request ID, explicit single submission, phase-aware cancellation and secure input intact. The native library owns the authenticated protocol, transport verification and transaction outcomes. Use disposable test credentials.
+Work from the PeerUnlock Android checkout with the supplied Gradle and Android SDK. Gradle resolves the official PeerUnlock mobile archive. Keep fresh Status, the exact pinned target and request ID, explicit single submission, phase-aware cancellation and secure input intact. The native library owns the authenticated protocol, transport verification and transaction outcomes. Use disposable test credentials.
 
 Use unprivileged host tools and select checks in proportion to the change. Gradle host tests, compilation and lint can run with `--offline` when the jail’s own dependency cache is populated. The maintainer runs Nix, regenerates the dependency manifest, launches the jail and handles signing, adb and physical devices.
 
