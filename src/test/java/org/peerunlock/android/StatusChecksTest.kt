@@ -9,10 +9,75 @@ import org.junit.Assert.*
 import org.junit.Test
 import uniffi.peerunlock_mobile.ClientException
 import uniffi.peerunlock_mobile.RequestStatus
+import uniffi.peerunlock_mobile.UnlockOutcome
 
 class StatusChecksTest {
     private fun server(key: String) = SavedServer(key, key, "ab".repeat(32), null)
     private val unexpected: (Exception) -> ServerStatus = { throw AssertionError(it) }
+
+    private val ordinaryResults = listOf(UnlockOutcome.NEW_REQUEST.result,
+        UnlockResult(ServerStatus.NotSubmitted, "Entry cancelled before submission."), UnlockOutcome.NO_PENDING.result)
+
+    @Test fun authenticatedChecksReplaceOrdinaryOutcomesAndKeepDetails() = runBlocking {
+        var now = 0L
+        val checks = StatusChecks(this, now = { now })
+        for (result in ordinaryResults) {
+            for (status in listOf(ServerStatus.Awaiting, ServerStatus.NotAwaiting, ServerStatus.BackendUnavailable)) {
+                now = 10
+                checks.recordOutcome("lab", result)
+                assertSame(result.status, checks.displayedStatus("lab"))
+                now = 20
+                checks.record("lab", status)
+                assertSame(status, checks.displayedStatus("lab"))
+                assertEquals(RowTime("Last status check", 20), checks.rowTime("lab", status))
+                assertEquals(result, checks.outcome("lab"))
+                assertEquals(10L, checks.times("lab").outcome)
+            }
+        }
+    }
+
+    @Test fun ordinaryOutcomesExpireWithoutAnotherCheck() = runBlocking {
+        var elapsed = 0L
+        val checks = StatusChecks(this, now = { 1L }, elapsedMillis = { elapsed })
+        for (result in ordinaryResults) {
+            checks.recordOutcome("lab", result)
+            elapsed += 59_999
+            checks.expireOutcomes()
+            assertSame(result.status, checks.displayedStatus("lab"))
+            elapsed++
+            checks.expireOutcomes()
+            assertSame(ServerStatus.Unchecked, checks.displayedStatus("lab"))
+            assertEquals(result, checks.outcome("lab"))
+            assertEquals(1L, checks.times("lab").outcome)
+        }
+    }
+
+    @Test fun currentSecurityErrorsTakePrecedenceOverUnlockOutcomes() = runBlocking {
+        val checks = StatusChecks(this)
+        val failures = listOf(ClientException.Unauthorized("test"), ClientException.IdentityVerification("test"),
+            ClientException.KeyExchange("test"), ClientException.InvalidResponse("test"))
+        val results = ordinaryResults + listOf(UnlockOutcome.OBSERVED_UNLOCKED.result, UnlockOutcome.DELIVERY_UNCONFIRMED.result)
+        for (result in results) {
+            for (failure in failures) {
+                checks.recordOutcome("lab", result)
+                val error = statusFailure(failure)
+                checks.record("lab", error)
+                assertSame(error, checks.displayedStatus("lab"))
+                assertEquals(result, checks.outcome("lab"))
+            }
+        }
+    }
+
+    @Test fun expirationAndFreshStatusDoNotResolveUncertainDelivery() = runBlocking {
+        var elapsed = 0L
+        val checks = StatusChecks(this, elapsedMillis = { elapsed })
+        checks.recordOutcome("lab", UnlockOutcome.DELIVERY_UNCONFIRMED.result)
+        elapsed = 60_000
+        checks.expireOutcomes()
+        checks.record("lab", ServerStatus.Awaiting)
+        assertSame(ServerStatus.Unconfirmed, checks.displayedStatus("lab"))
+        assertEquals(UNCONFIRMED, checks.outcome("lab")?.detail)
+    }
 
     @Test fun timestampsFollowTheDisplayedEventAndRetainLastSuccessForDetails() = runBlocking {
         var now = 10L
@@ -32,7 +97,7 @@ class StatusChecksTest {
         now = 50
         checks.record(key, ServerStatus.TimedOut)
         elapsed = 60_000
-        checks.expireSuccesses()
+        checks.expireOutcomes()
         assertNull(checks.visibleOutcome(key))
         assertEquals(RowTime("Last status check", 50), checks.rowTime(key, checks[key]))
         assertNull(checks.rowTime(key, ServerStatus.Error("No active network")))
@@ -200,10 +265,10 @@ class StatusChecksTest {
 
         checks.refresh(row.key, ::statusFailure) { throw ClientException.TimedOut("test") }!!.join()
         elapsed += 59_999
-        checks.expireSuccesses()
+        checks.expireOutcomes()
         assertSame(ServerStatus.Unlocked, checks.visibleOutcome(row.key))
         elapsed++
-        checks.expireSuccesses()
+        checks.expireOutcomes()
         assertNull(checks.visibleOutcome(row.key))
         assertSame(ServerSection.Unknown, checks[row.key].section)
         complete(ServerStatus.NotAwaiting)
@@ -219,7 +284,7 @@ class StatusChecksTest {
         checks.recordOutcome("lab", result)
         checks.stop()
         elapsed += 3_600_000
-        checks.expireSuccesses()
+        checks.expireOutcomes()
         assertNull(checks.visibleOutcome("lab"))
         assertSame(ServerStatus.Unchecked, checks["lab"])
         assertEquals(result, checks.outcome("lab"))

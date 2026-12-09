@@ -31,7 +31,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
     val unlock = UnlockFlow()
     private val checks = StatusChecks(viewModelScope, elapsedMillis = SystemClock::elapsedRealtime)
 
-    fun expireSuccesses() = checks.expireSuccesses()
+    fun expireOutcomes() = checks.expireOutcomes()
     var servers by mutableStateOf(emptyList<SavedServer>())
         private set
     var publicId by mutableStateOf<String?>(null)
@@ -194,7 +194,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
     fun status(server: SavedServer): ServerStatus {
         val sending = unlock.step as? UnlockStep.Sending
         if (sending?.prompt?.check?.server == server) return ServerStatus.Unlocking
-        return checks.visibleOutcome(server.key) ?: reachability(server)
+        return checks.displayedStatus(server.key, reachability(server))
     }
 
     private fun reachability(server: SavedServer): ServerStatus = when {

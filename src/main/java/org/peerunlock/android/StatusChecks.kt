@@ -106,12 +106,12 @@ internal class StatusChecks(
             else -> null
         }
     }
-    private val successDeadlines = mutableStateMapOf<String, Long>()
+    private val outcomeDeadlines = mutableStateMapOf<String, Long>()
 
-    fun expireSuccesses() {
+    fun expireOutcomes() {
         val elapsed = elapsedMillis()
-        for ((key, deadline) in successDeadlines.toMap()) {
-            if (elapsed >= deadline) successDeadlines.remove(key)
+        for ((key, deadline) in outcomeDeadlines.toMap()) {
+            if (elapsed >= deadline) outcomeDeadlines.remove(key)
         }
     }
 
@@ -119,16 +119,19 @@ internal class StatusChecks(
 
     fun visibleOutcome(key: String): ServerStatus? {
         val status = outcomes[key]?.status
-        return if (status == ServerStatus.Unlocked && key !in successDeadlines) null else status
+        return status.takeIf { it == ServerStatus.Unconfirmed || key in outcomeDeadlines }
     }
+
+    fun displayedStatus(key: String, current: ServerStatus = get(key)): ServerStatus =
+        if (current is ServerStatus.Error) current else visibleOutcome(key) ?: current
 
     fun recordOutcome(key: String, result: UnlockResult, at: Long? = now()) {
         record(key, null)
         outcomes[key] = result
         val events = times(key)
         times[key] = events.copy(outcome = at, success = if (result.status == ServerStatus.Unlocked) at else events.success)
-        if (result.status == ServerStatus.Unlocked) successDeadlines[key] = elapsedMillis() + 60_000
-        else successDeadlines.remove(key)
+        if (result.status == ServerStatus.Unconfirmed) outcomeDeadlines.remove(key)
+        else outcomeDeadlines[key] = elapsedMillis() + 60_000
     }
 
     fun restoreInterruptedSubmission(servers: List<SavedServer>, marker: List<String>) {
@@ -139,13 +142,18 @@ internal class StatusChecks(
     fun forgetOutcome(key: String) {
         outcomes.remove(key)
         times.remove(key)
-        successDeadlines.remove(key)
+        outcomeDeadlines.remove(key)
     }
 
     private fun publish(key: String, status: ServerStatus) {
         results[key] = status
         times[key] = times(key).copy(check = now())
-        if (status == ServerStatus.Awaiting) successDeadlines.remove(key)
+        when (status) {
+            ServerStatus.Awaiting, is ServerStatus.Error -> outcomeDeadlines.remove(key)
+            ServerStatus.NotAwaiting, ServerStatus.BackendUnavailable ->
+                if (outcomes[key]?.status != ServerStatus.Unlocked) outcomeDeadlines.remove(key)
+            else -> Unit
+        }
     }
 
     private var ticker: Job? = null

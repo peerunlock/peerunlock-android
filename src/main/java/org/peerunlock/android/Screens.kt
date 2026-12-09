@@ -34,7 +34,7 @@ internal fun PeerUnlockApp(model: PeerModel) {
     val clock = produceState(System.currentTimeMillis(), lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                model.expireSuccesses()
+                model.expireOutcomes()
                 value = System.currentTimeMillis()
                 delay(1000)
             }

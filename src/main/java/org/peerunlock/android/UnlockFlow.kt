@@ -32,7 +32,7 @@ internal val UnlockOutcome.label get() = when (this) {
     UnlockOutcome.BUSY -> "Another attempt is in progress."
     UnlockOutcome.UNAVAILABLE -> "Unlock backend unavailable."
     UnlockOutcome.UNSUPPORTED_PASSPHRASE -> "The backend cannot accept this passphrase."
-    UnlockOutcome.UNKNOWN -> "Outcome unknown. The server may have unlocked. Check it independently."
+    UnlockOutcome.UNKNOWN -> "Outcome unknown. The server may have unlocked. Check it independently before another attempt."
     UnlockOutcome.DELIVERY_UNCONFIRMED -> UNCONFIRMED
 }
 
