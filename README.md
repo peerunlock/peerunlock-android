@@ -4,6 +4,8 @@ Unlock a pending LUKS request from an enrolled Android phone. PeerUnlock support
 
 ## Install
 
+Published releases include signed and unsigned APKs, checksums and build metadata. [Verify a release](release/README.md#public-verification)
+
 If you already use PeerUnlock, carry over the key that signed your installed app before the first update. An in-place update preserves your identity and enrolled servers. [Development signing](CONTRIBUTING.md#development-signing)
 
 Connect your Android device, enable USB debugging and run this from the checkout.

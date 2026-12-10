@@ -28,9 +28,9 @@ The Nix package and checks replay the Nixpkgs Gradle MITM cache, with artifact h
 
 ## Unsigned release qualification
 
-Set `VERSION` to the release version and `VERSION_CODE` to its positive Android version code. Both Gradle variants use these files. Nix uses the same version for the package and release filename. The default package and installer still build the debug variant.
+Use the [release preparation command](release/README.md#routine-release) to update `VERSION` and `VERSION_CODE`. Both Gradle variants use these files. Nix uses the same version for the package and release filename. The default package and installer still build the debug variant.
 
-Before tagging, regenerate the Gradle cache manifest for both variants and review the result. Run the checks on the reviewed source.
+When the build dependencies change, regenerate the Gradle cache manifest for both variants and review the result. Run the checks on the reviewed source.
 
 ```sh
 nix run .#update-deps
@@ -83,4 +83,4 @@ Android rejects updates signed with a different certificate. If that happens, le
 
 ## Local release signing
 
-After unsigned qualification, follow the maintainer instructions for [public certificate enrollment, local signing and disposable tests](release/README.md).
+Follow the [maintainer workflow](release/README.md#routine-release) for version preparation, tagging, local reproduction, signing and publication. The release guide also covers public verification and disposable signing tests.
