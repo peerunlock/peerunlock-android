@@ -80,3 +80,7 @@ The installer keeps its keystore at `${XDG_DATA_HOME:-$HOME/.local/share}/peerun
 **For an existing installation**, copy the keystore that signed the installed APK to that path before the first update, with file mode `0600`. The previous installer used `${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore` with alias `androiddebugkey` and the standard Android debug passwords. This preserves the certificate for future updates.
 
 Android rejects updates signed with a different certificate. If that happens, leave the app installed and restore the matching key before retrying. Uninstalling or clearing data loses the enrolled identity.
+
+## Local release signing
+
+After unsigned qualification, follow the maintainer instructions for [public certificate enrollment, local signing and disposable tests](release/README.md).

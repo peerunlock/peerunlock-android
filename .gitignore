@@ -11,3 +11,5 @@ local.properties
 *.iml
 /result
 /result-*
+*.p12
+*.pfx

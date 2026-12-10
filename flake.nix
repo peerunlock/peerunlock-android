@@ -31,6 +31,16 @@
           unsignedRelease = apk.override { release = true; };
           shell = pkgs.mkShell (env // { packages = tools; });
           install = pkgs.callPackage ./nix/install.nix { inherit apk sdkRoot jdk; };
+          signRelease = pkgs.writeShellApplication {
+            name = "sign-peerunlock-release";
+            runtimeInputs = with pkgs; [ bash coreutils git gnugrep gawk diffutils unzip openssl jdk ];
+            text = ''
+              export ANDROID_HOME=${sdkRoot}
+              export JAVA_HOME=${jdk.home}
+              exec ${pkgs.python3}/bin/python3 -I ${./tools/sign-release.py} \
+                ${./tools/verify-apk.sh} ${./release} "$@"
+            '';
+          };
           app = program: { type = "app"; inherit program; };
         in
         {
@@ -41,6 +51,7 @@
           devShells.default = shell;
           devShells.ci = shell;
           apps = {
+            sign-release = app (pkgs.lib.getExe signRelease);
             install = app (pkgs.lib.getExe install);
             update-deps = app (toString apk.mitmCache.updateScript);
           };
