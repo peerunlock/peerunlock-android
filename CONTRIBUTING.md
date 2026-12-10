@@ -69,6 +69,12 @@ cmp "result-release/$apk" "$ci/$apk"
 
 Keep both original APKs if the comparison fails. Compare ZIP entry order, timestamps and sizes with `zipinfo -l` and inspect differing members before signing.
 
+## Launcher artwork
+
+The [main PeerUnlock repository](https://github.com/peerunlock/peerunlock) owns the canonical branding in `design/icons/`. The Android resources were imported from [commit `be707c8bfe349f9f852ee1bf91ed800aa077decb`](https://github.com/peerunlock/peerunlock/tree/be707c8bfe349f9f852ee1bf91ed800aa077decb/design/icons/android/res).
+
+For an update, check out upstream `main` in a temporary directory and record its full commit here. Copy the contents of `design/icons/android/res/` byte for byte into `src/main/res/`, preserving resource directories and filenames. Remove any superseded launcher files, compare the imported files with the recorded commit, and inspect the manifest and launcher resources in both assembled APKs.
+
 ## Native library
 
 To adopt a compatible PeerUnlock release, change the `mobileArchive` dependency version in `build.gradle.kts`. Run `nix run .#update-deps` and review the manifest diff. Check that the archive entry uses the versioned GitHub release URL. Compare its captured SHA-256 (base64 after `sha256-`) with the checksum for the same Android archive in the release's `SHA256SUMS` (hex). Run `nix build` and `nix flake check`. Gradle's `unpackMobile` task supplies the Kotlin bindings, JNI libraries and license notices used in the APK.
