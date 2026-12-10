@@ -4,6 +4,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
 }
 
+val releaseVersion = providers.fileContents(layout.projectDirectory.file("VERSION")).asText.get().removeSuffix("\n")
+val releaseCode = providers.fileContents(layout.projectDirectory.file("VERSION_CODE")).asText.get().removeSuffix("\n")
+require(Regex("""[0-9]+\.[0-9]+\.[0-9]+""").matches(releaseVersion)) { "Expected VERSION in X.Y.Z form" }
+require(Regex("[1-9][0-9]*").matches(releaseCode) && (releaseCode.toLongOrNull() ?: 0L) in 1L..2100000000L) {
+    "Expected VERSION_CODE in the Android release range"
+}
+
 val nativeInput = layout.buildDirectory.dir("peerunlock-mobile")
 val mobileArchive by configurations.creating {
     isCanBeConsumed = false
@@ -33,18 +40,25 @@ android {
         applicationId = "org.peerunlock.android"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1-dev"
+        versionCode = releaseCode.toInt()
+        versionName = releaseVersion
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildTypes.getByName("debug").signingConfig = null
+    buildTypes.getByName("release") {
+        isDebuggable = false
+        vcsInfo { include = false } // The workflow records the tagged commit alongside the APK.
+        signingConfig = null
+    }
     sourceSets.getByName("main") {
         java.srcDir(nativeInput.map { it.dir("kotlin") })
         jniLibs.srcDir(nativeInput.map { it.dir("jniLibs") })
         assets.srcDir(nativeInput.map { it.dir("assets") })
     }
     buildFeatures { compose = true }
+    // AGP encrypts its dependency report with per-build randomness.
+    dependenciesInfo { includeInApk = false }
     packaging.jniLibs {
         useLegacyPackaging = true
         keepDebugSymbols += "**/*.so"

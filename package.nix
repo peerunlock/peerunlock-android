@@ -1,8 +1,14 @@
-{ lib, stdenvNoCC, unzip, gradle, tools, env }:
+{ lib, stdenvNoCC, unzip, gradle, tools, env, release ? false }:
 
+let
+  version = lib.removeSuffix "\n" (builtins.readFile ./VERSION);
+  variant = if release then "release" else "debug";
+  taskSuffix = if release then "Release" else "Debug";
+  apkName = if release then "peerunlock-${version}-unsigned.apk" else "peerunlock-debug.apk";
+in
 stdenvNoCC.mkDerivation (final: env // {
-  pname = "peerunlock-android";
-  version = "0.1-dev";
+  pname = if release then "peerunlock-android-unsigned-release" else "peerunlock-android";
+  inherit version;
   meta.license = with lib.licenses; [ mit asl20 ];
   src = ./.;
   nativeBuildInputs = tools ++ [ unzip ];
@@ -17,22 +23,17 @@ stdenvNoCC.mkDerivation (final: env // {
     gradleFlagsArray+=("-Duser.home=$TMPDIR")
   '';
   gradleFlags = [ "-Pandroid.builder.sdkDownload=false" ];
-  gradleBuildTask = "assembleDebug";
-  gradleCheckTask = "testDebugUnitTest lintDebug";
-  gradleUpdateTask = "${final.gradleBuildTask} ${final.gradleCheckTask}";
+  gradleBuildTask = "assemble${taskSuffix}";
+  gradleCheckTask = "test${taskSuffix}UnitTest lint${taskSuffix}";
+  gradleUpdateTask = "assembleDebug testDebugUnitTest lintDebug assembleRelease testReleaseUnitTest lintRelease";
+  doCheck = release;
+  allowSubstitutes = !release;
   postCheck = ''
-    apk=build/outputs/apk/debug/peerunlock-android-debug-unsigned.apk
-    for abi in arm64-v8a x86_64; do
-      unzip -p "$apk" "lib/$abi/libpeerunlock_mobile.so" | cmp - "build/peerunlock-mobile/jniLibs/$abi/libpeerunlock_mobile.so"
-      unzip -tq "$apk" "lib/$abi/libjnidispatch.so"
-    done
-    for notice in LICENSES.txt licenses/NOTICE licenses/NOTICE.toolchain; do
-      unzip -p "$apk" "assets/peerunlock-mobile/$notice" | cmp - "build/peerunlock-mobile/assets/peerunlock-mobile/$notice"
-    done
+    bash tools/verify-apk.sh ${variant}
   '';
   installPhase = ''
     runHook preInstall
-    install -Dm644 build/outputs/apk/debug/peerunlock-android-debug-unsigned.apk "$out/peerunlock-debug.apk"
+    install -Dm644 build/outputs/apk/${variant}/peerunlock-android-${variant}-unsigned.apk "$out/${apkName}"
     runHook postInstall
   '';
 })

@@ -17,6 +17,7 @@ The APK is at `build/outputs/apk/debug/peerunlock-android-debug-unsigned.apk`. O
 | Command | Purpose |
 | --- | --- |
 | `nix build` | Build the unsigned APK at `result/peerunlock-debug.apk`. |
+| `nix build .#unsigned-release` | Qualify and build the unsigned release APK at `result/peerunlock-<VERSION>-unsigned.apk`. |
 | `nix flake check` | Run host unit tests and Android lint, and check the native libraries and notices in the APK. |
 | `nix develop` | Open a shell with Gradle, JDK 17 and the Android SDK. The supplied `.envrc` also supports direnv. |
 | `nix run .#update-deps` | Regenerate `package-deps.json` after a Gradle dependency, mobile archive or tooling change. |
@@ -24,6 +25,49 @@ The APK is at `build/outputs/apk/debug/peerunlock-android-debug-unsigned.apk`. O
 | `nix run ./tools/agents` | Launch the upstream coding jail for this checkout on x86_64 Linux. |
 
 The Nix package and checks replay the Nixpkgs Gradle MITM cache, with artifact hashes pinned in `package-deps.json`. An ordinary Gradle invocation, including one in `nix develop`, uses Gradle's repository and cache settings independently of that manifest.
+
+## Unsigned release qualification
+
+Set `VERSION` to the release version and `VERSION_CODE` to its positive Android version code. Both Gradle variants use these files. Nix uses the same version for the package and release filename. The default package and installer still build the debug variant.
+
+Before tagging, regenerate the Gradle cache manifest for both variants and review the result. Run the checks on the reviewed source.
+
+```sh
+nix run .#update-deps
+git diff -- package-deps.json
+nix flake check --no-update-lock-file --print-build-logs
+```
+
+To qualify a candidate before tagging, open **Actions → Unsigned Android release → Run workflow**, select the branch whose tip is the candidate commit, and dispatch the run. GitHub requires the dispatch-enabled workflow on the default branch. Copy the full commit SHA from the run and confirm it matches the intended candidate. CI checks out that exact SHA and reads its `VERSION`. A later tag push also requires the tag to equal `v<VERSION>`. [GitHub manual workflow instructions](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+
+Both triggers build `packages.x86_64-linux.unsigned-release`. The release check (`checks.x86_64-linux.unsigned-release`) points to that same derivation. It runs release unit tests, lint and APK inspection before installing the verified file. The workflow artifact `qualified-unsigned` contains the APK, `SHA256SUMS` and `provenance.txt`.
+
+On the maintainer's x86_64-linux builder, start the local build in parallel with CI from a clean checkout. Set `commit` to the full SHA from the run. The second build forces local execution even when the output already exists. A rebuild difference fails the command.
+
+```sh
+commit=FULL_SHA_FROM_THE_RUN
+(
+  set -e
+  test -z "$(git status --porcelain)"
+  git switch --detach "$commit"
+  test "$(git rev-parse HEAD)" = "$commit"
+  nix build --no-update-lock-file --print-build-logs -o result-release .#unsigned-release
+  nix build --no-update-lock-file --print-build-logs --rebuild -o result-release .#unsigned-release
+)
+```
+
+Download `qualified-unsigned` from that run and extract it outside the checkout. Set `ci` to its absolute path and run these checks from the same checkout. Compare the recorded commit with local HEAD and compare the APK bytes directly.
+
+```sh
+ci=/absolute/path/to/qualified-unsigned
+apk="peerunlock-$(cat VERSION)-unsigned.apk"
+grep -Fx "commit=$(git rev-parse HEAD)" "$ci/provenance.txt"
+(cd "$ci" && sha256sum -c SHA256SUMS)
+sha256sum "result-release/$apk" "$ci/$apk"
+cmp "result-release/$apk" "$ci/$apk"
+```
+
+Keep both original APKs if the comparison fails. Compare ZIP entry order, timestamps and sizes with `zipinfo -l` and inspect differing members before signing.
 
 ## Native library
 

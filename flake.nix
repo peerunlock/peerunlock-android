@@ -28,12 +28,15 @@
             GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdkRoot}/build-tools/35.0.0/aapt2";
           };
           apk = pkgs.callPackage ./package.nix { inherit gradle tools env; };
+          unsignedRelease = apk.override { release = true; };
           shell = pkgs.mkShell (env // { packages = tools; });
           install = pkgs.callPackage ./nix/install.nix { inherit apk sdkRoot jdk; };
           app = program: { type = "app"; inherit program; };
         in
         {
           packages.default = apk;
+          packages.unsigned-release = unsignedRelease;
+          checks.unsigned-release = unsignedRelease;
           checks.android = apk.overrideAttrs { doCheck = true; };
           devShells.default = shell;
           devShells.ci = shell;
