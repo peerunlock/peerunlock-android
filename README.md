@@ -4,7 +4,9 @@
 
 Android client for PeerUnlock — peer-to-peer remote disk unlocking at boot.
 
-When a server restarts and waits for its LUKS disk passphrase, you can check its status and unlock it from an enrolled phone, before remote login is available. [Main PeerUnlock project](https://github.com/peerunlock/peerunlock)
+**No SSH, VPNs, port forwarding, or dedicated key servers.**
+
+When a server restarts and waits for its LUKS disk passphrase, you can check its status and unlock it from an enrolled phone before remote login is available. [Main PeerUnlock project](https://github.com/peerunlock/peerunlock)
 
 ## Download and install
 
@@ -25,10 +27,10 @@ The package ID is **`org.peerunlock.android`**. The production signing certifica
 
 **On Android**, open the downloaded APK in AppVerifier and compare its package ID and signing certificate fingerprint with the values above. Ignore case and colon separators when comparing the fingerprint. [AppVerifier](https://github.com/soupslurpr/AppVerifier)
 
-**On a computer**, run `apksigner` from Android SDK Build Tools, using the signed APK’s filename.
+**On a computer**, run `apksigner` from Android SDK Build Tools. Replace `peerunlock-android-v<VERSION>.apk` with the filename of the signed APK you downloaded.
 
 ```sh
-apksigner verify --verbose --print-certs peerunlock-android-v0.1.0.apk
+apksigner verify --verbose --print-certs 'peerunlock-android-v<VERSION>.apk'
 ```
 
 Confirm verification succeeds and the sole signer’s `Signer #1 certificate SHA-256 digest` matches the fingerprint above. The fingerprint identifies the production signer across releases. [Enrolled public certificate](release/certificate.der) · [Canonical SHA-256 fingerprint](release/certificate.sha256)
@@ -39,19 +41,19 @@ For optional updates, add the official PeerUnlock Android repository to Obtainiu
 
 ## Enroll and unlock
 
-**Uninstalling PeerUnlock or clearing its app data removes the phone’s client identity and saved servers.** To unlock again, create a new identity, enroll it on each server and add the servers to the app again.
-
 1. Open **Identity**, tap **Create identity**, then **Copy public ID**. On the server, add that public ID to the PeerUnlock daemon’s client allowlist and deploy the updated boot configuration. The private identity stays on the phone. [Server setup](https://github.com/peerunlock/peerunlock/blob/main/docs/guides/NIXOS.md)
 2. Tap **Add server**. Enter a name and the server’s public ID after verifying it at the server console. Leave the direct address blank for discovery and relay support, or enter a numeric IP address and port under **Advanced settings** for a direct-only connection.
-3. Pull down to refresh the server list. Tap a server marked **Awaiting unlock**. The app checks the pinned server’s status again before asking for the disk passphrase. Enter it and tap **Unlock** to submit once for that request.
+3. Tap a server marked **Awaiting unlock**. The app checks server status on launch, when you return to the app and periodically while it’s active. You can also pull down to refresh. Before asking for the disk passphrase, the app checks the pinned server’s status again. Enter the passphrase and tap **Unlock** to submit once for that request.
 
 The server row shows the outcome. If delivery or the result is uncertain, check the server independently before trying again. A disk unlock confirms that the volume opened. Verify separately that the server finished booting.
+
+**Uninstalling PeerUnlock or clearing its app data removes the phone’s client identity and saved servers.** If you lose the identity, remove its public ID from each server’s allowlist. Create a new identity, enroll it on each server and add the servers to the app again.
 
 ## Security
 
 - **Authenticated connections.** PeerUnlock verifies the server's enrolled identity before requesting your disk passphrase.
-- **Hybrid post-quantum encryption.** End-to-end connections use classical and post-quantum key establishment.
-- **Protected client identity.** Your private identity is encrypted using Android Keystore-backed storage.
+- **Hybrid post-quantum key establishment.** End-to-end connections require both classical and post-quantum key establishment.
+- **Protected client identity.** Your private identity is encrypted at rest using an Android Keystore-backed key.
 - **No stored passphrases.** Disk passphrases are entered when needed and are not saved by the application.
 - **Explicit unlocking.** The application never automatically submits a passphrase. Sensitive input is protected against screenshots.
 
