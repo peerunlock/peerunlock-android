@@ -6,17 +6,56 @@ Android client for PeerUnlock — peer-to-peer remote disk unlocking at boot.
 
 When a server restarts and waits for its LUKS disk passphrase, you can check its status and unlock it from an enrolled phone, before remote login is available. [Main PeerUnlock project](https://github.com/peerunlock/peerunlock)
 
-## Install
+## Download and install
 
-Requires Android 9 (API 28) or later on arm64-v8a or x86_64. From the official Android GitHub Releases page, choose a published version, download its signed APK (`peerunlock-android-v<VERSION>.apk`), verify it and open it on your device to install. [Android releases](https://github.com/peerunlock/peerunlock-android/releases) · [Verify the release signature and reproduce the build](release/README.md#public-verification)
+**[Download the latest official GitHub release](https://github.com/peerunlock/peerunlock-android/releases/latest)**
+
+Requires **Android 9 (API 28) or later** on **arm64-v8a** or **x86_64**.
+
+- `peerunlock-android-v<VERSION>.apk` is the signed APK. Verify it before opening it on your device to install.
+- `peerunlock-android-v<VERSION>-unsigned.apk` is for comparing reproducible builds.
+
+### Verify the signing identity
+
+The package ID is **`org.peerunlock.android`**. The production signing certificate has this **SHA-256 fingerprint**:
+
+```text
+5e81fd26db44844d88a7b86e03d685c6cfddc8b9817edc2c5d152eea2db4da7e
+```
+
+**On Android**, open the downloaded APK in AppVerifier and compare its package ID and signing certificate fingerprint with the values above. Ignore case and colon separators when comparing the fingerprint. [AppVerifier](https://github.com/soupslurpr/AppVerifier)
+
+**On a computer**, run `apksigner` from Android SDK Build Tools, using the signed APK’s filename.
+
+```sh
+apksigner verify --verbose --print-certs peerunlock-android-v0.1.0.apk
+```
+
+Confirm verification succeeds and the sole signer’s `Signer #1 certificate SHA-256 digest` matches the fingerprint above. The fingerprint identifies the production signer across releases. [Enrolled public certificate](release/certificate.der) · [Canonical SHA-256 fingerprint](release/certificate.sha256)
+
+Each release’s `SHA256SUMS` lists checksums for that release’s files. [Detailed public verification and reproducible build instructions](release/README.md#public-verification)
+
+For optional updates, add the official PeerUnlock Android repository to Obtainium and select the signed APK. Use the signing identity above to verify downloads from that source. [Obtainium](https://github.com/ImranR98/Obtainium) · [Official repository](https://github.com/peerunlock/peerunlock-android)
 
 ## Enroll and unlock
+
+**Uninstalling PeerUnlock or clearing its app data removes the phone’s client identity and saved servers.** To unlock again, create a new identity, enroll it on each server and add the servers to the app again.
 
 1. Open **Identity**, tap **Create identity**, then **Copy public ID**. On the server, add that public ID to the PeerUnlock daemon’s client allowlist and deploy the updated boot configuration. The private identity stays on the phone. [Server setup](https://github.com/peerunlock/peerunlock/blob/main/docs/guides/NIXOS.md)
 2. Tap **Add server**. Enter a name and the server’s public ID after verifying it at the server console. Leave the direct address blank for discovery and relay support, or enter a numeric IP address and port under **Advanced settings** for a direct-only connection.
 3. Pull down to refresh the server list. Tap a server marked **Awaiting unlock**. The app checks the pinned server’s status again before asking for the disk passphrase. Enter it and tap **Unlock** to submit once for that request.
 
 The server row shows the outcome. If delivery or the result is uncertain, check the server independently before trying again. A disk unlock confirms that the volume opened. Verify separately that the server finished booting.
+
+## Security
+
+- **Authenticated connections.** PeerUnlock verifies the server's enrolled identity before requesting your disk passphrase.
+- **Hybrid post-quantum encryption.** End-to-end connections use classical and post-quantum key establishment.
+- **Protected client identity.** Your private identity is encrypted using Android Keystore-backed storage.
+- **No stored passphrases.** Disk passphrases are entered when needed and are not saved by the application.
+- **Explicit unlocking.** The application never automatically submits a passphrase. Sensitive input is protected against screenshots.
+
+See the [main PeerUnlock project](https://github.com/peerunlock/peerunlock) for architecture and security details.
 
 For development, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
