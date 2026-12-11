@@ -38,8 +38,8 @@ internal fun swipeRevealPixels(offset: Float, travel: Float): Int =
 
 @Composable
 internal fun ServerRow(server: SavedServer, status: ServerStatus, timestamp: RowTime?, clock: State<Long>,
-                       checking: Boolean, enabled: Boolean,
-                       awaiting: Boolean, revealed: Boolean, reveal: (LayoutCoordinates?) -> Unit,
+                       checking: Boolean, enabled: Boolean, refreshOnly: Boolean,
+                       canUnlock: Boolean, revealed: Boolean, reveal: (LayoutCoordinates?) -> Unit,
                        onTap: () -> Unit, details: () -> Unit, remove: () -> Unit,
                        cancelling: Boolean, stopWaiting: () -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -74,12 +74,14 @@ internal fun ServerRow(server: SavedServer, status: ServerStatus, timestamp: Row
             .anchoredDraggable(drag, Orientation.Horizontal, enabled = enabled, interactionSource = interactions)
             .then(if (enabled) Modifier.combinedClickable(onClickLabel = when {
                 actionsVisible -> "Hide actions"
-                awaiting -> "Unlock"
+                canUnlock && status != ServerStatus.Unlocked -> "Unlock"
                 else -> "Check status"
             }, onLongClickLabel = "Show server actions", onLongClick = {
                 reveal(coordinates)
                 scope.launch { drag.animateTo(true) }
-            }, onClick = { if (actionsVisible) reveal(null) else onTap() }) else Modifier)
+            }, onClick = { if (actionsVisible) reveal(null) else onTap() }) else if (refreshOnly) {
+                Modifier.clickable(onClickLabel = "Check status", onClick = onTap)
+            } else Modifier)
             .semantics {
                 if (enabled) customActions = listOf(
                     CustomAccessibilityAction("Details") { details(); true },
@@ -93,6 +95,8 @@ internal fun ServerRow(server: SavedServer, status: ServerStatus, timestamp: Row
                     else Color(0xffffe9b6) to Color(0xff604500)
                 ServerStatus.Unlocked -> if (dark) Color(0xff214d37) to Color(0xffa4edbf)
                     else Color(0xffc8f1d5) to Color(0xff205536)
+                ServerStatus.NoRequest, ServerStatus.NotAwaiting -> if (dark) Color(0xff293b49) to Color(0xffabc9df)
+                    else Color(0xffe3edf4) to Color(0xff45657e)
                 ServerStatus.StillLocked, ServerStatus.Unconfirmed, ServerStatus.BackendUnavailable,
                 ServerStatus.UnlockUnavailable, ServerStatus.NotSubmitted, is ServerStatus.Error -> colors.errorContainer to colors.onErrorContainer
                 else -> colors.surfaceContainerHighest to colors.onSurfaceVariant
@@ -106,7 +110,8 @@ internal fun ServerRow(server: SavedServer, status: ServerStatus, timestamp: Row
                         Icon(painterResource(R.drawable.ic_server_disconnected), null, modifier = Modifier.size(26.dp))
                     else Icon(when (status) {
                         ServerStatus.Awaiting, ServerStatus.StillLocked -> Icons.Outlined.Lock
-                        ServerStatus.NoRequest, ServerStatus.Unlocked, ServerStatus.NotAwaiting -> Icons.Outlined.CheckCircle
+                        ServerStatus.Unlocked -> Icons.Outlined.CheckCircle
+                        ServerStatus.NoRequest, ServerStatus.NotAwaiting -> Icons.Outlined.Info
                         ServerStatus.Unchecked, ServerStatus.Checking -> Icons.Outlined.Info
                         else -> Icons.Outlined.Warning
                     }, null, modifier = Modifier.size(26.dp))
@@ -118,7 +123,7 @@ internal fun ServerRow(server: SavedServer, status: ServerStatus, timestamp: Row
                     timestamp.takeUnless { actionsVisible }, clock)
             }
             if (sending) TextButton(onClick = stopWaiting, enabled = !cancelling) { Text("Stop waiting") }
-            else if (awaiting && !actionsVisible) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Tap to unlock",
+            else if (canUnlock && status != ServerStatus.Unlocked && !actionsVisible) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Tap to unlock",
                 tint = colors.primary)
         }
     }

@@ -22,7 +22,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 
@@ -30,7 +29,8 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun PeerUnlockApp(model: PeerModel) {
     val close = { model.showDialog(null) }
-    val lifecycle = (LocalActivity.current as LifecycleOwner).lifecycle
+    val activity = LocalActivity.current as MainActivity
+    val lifecycle = activity.lifecycle
     val clock = produceState(System.currentTimeMillis(), lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
@@ -43,7 +43,7 @@ internal fun PeerUnlockApp(model: PeerModel) {
     var revealed by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var revealedKey by remember { mutableStateOf<String?>(null) }
     var root by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val available = !model.loading && model.unlock.step == UnlockStep.Idle
+    val available = !model.loading && !model.working && model.unlock.step == UnlockStep.Idle
     fun open(dialog: ListDialog) {
         revealed = null
         model.showDialog(dialog)
@@ -77,6 +77,14 @@ internal fun PeerUnlockApp(model: PeerModel) {
                         Text(if (model.identityError) "Identity inaccessible" else "Create enrollment identity")
                     }
                 }
+                if (model.working && model.entry == null) model.activityLabel?.let { label ->
+                    item {
+                        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Text(label, Modifier.weight(1f))
+                            TextButton(onClick = model::dismiss) { Text("Cancel") }
+                        }
+                    }
+                }
                 model.storageError?.let { message ->
                     item {
                         Column(Modifier.padding(horizontal = 16.dp)) {
@@ -99,12 +107,14 @@ internal fun PeerUnlockApp(model: PeerModel) {
                             color = MaterialTheme.colorScheme.surfaceContainer) {
                             Column {
                                 ServerRow(server, status, model.rowTime(server, status), clock, model.checking(server), available,
-                                    awaiting, revealed?.isAttached == true && revealedKey == server.key,
+                                    refreshOnly = model.working && status == ServerStatus.Unlocked,
+                                    awaiting,
+                                    revealed?.isAttached == true && revealedKey == server.key,
                                     reveal = { revealed = it; revealedKey = server.key },
                                     onTap = {
                                         revealed = null
                                         if (model.publicId == null) open(ListDialog.Identity)
-                                        else model.tap(server, awaiting)
+                                        else model.tap(activity, server, awaiting)
                                     },
                                     details = { open(ListDialog.Editor(server)) },
                                     remove = { open(ListDialog.Remove(server)) },
@@ -122,10 +132,18 @@ internal fun PeerUnlockApp(model: PeerModel) {
         null -> Unit
         ListDialog.Identity -> IdentityDialog(model, close)
         is ListDialog.Editor -> key(dialog) {
-            ServerEditor(dialog.original, dialog.original?.let(model::diagnostics), close) { server, confirmed ->
+            ServerEditor(dialog.original, dialog.original?.let(model::diagnostics), close,
+                biometricSection = { server, editable ->
+                    BiometricSettings(model.credentialStates, server.key, editable, biometricAvailable(activity),
+                        save = { model.manage(activity, server, false) },
+                        disable = { model.manage(activity, server, true) })
+                }) { server, confirmed ->
                 model.save(dialog.original, server, confirmed)
             }
         }
+        is ListDialog.Notice -> AlertDialog(onDismissRequest = close,
+            title = { Text(dialog.title) }, text = { Text(dialog.message) },
+            confirmButton = { TextButton(onClick = close) { Text("Close") } })
         is ListDialog.Remove -> AlertDialog(onDismissRequest = close,
             title = { Text("Remove server?") },
             text = { Text("Remove ${dialog.server.name} and its saved public ID from this device?",

@@ -30,6 +30,84 @@ class UnlockFlowTest {
         assertSame(next, flow.step)
     }
 
+    @Test fun fallbackOwnsANewCheckAndCannotReusePreviousAuthorization() = runBlocking {
+        val flow = UnlockFlow()
+        val checks = mutableListOf<UnlockStep.Checking>()
+        var previous: UnlockStep.Prompt? = null
+        var sends = 0
+        flow.attempts(server, { true }) { check ->
+            val manualOnly = check.fallback != null
+            checks.add(check)
+            assertNull(flow.begin(server))
+            assertEquals(checks.size == 2, manualOnly)
+            previous?.let { assertNull(flow.take(it)) }
+            val id = ByteArray(16) { checks.size.toByte() }
+            flow.checked(check, RequestStatus.Awaiting(id))
+            val prompt = flow.step as UnlockStep.Prompt
+            previous = prompt
+            val sending = flow.take(prompt)!!
+            val result = sending.deliver(fixture { target, request, _ ->
+                assertSame(check.target, target)
+                assertArrayEquals(id, request)
+                sends++
+                if (manualOnly) UnlockOutcome.OBSERVED_UNLOCKED else UnlockOutcome.NEW_REQUEST
+            }, byteArrayOf(1))
+            assertTrue(flow.finish(sending))
+            if (result.native == UnlockOutcome.NEW_REQUEST) ManualFallback.Removed else null
+        }
+        assertEquals(2, sends)
+        assertNotSame(checks.first(), checks.last())
+        assertNull(flow.take(previous!!))
+    }
+
+    @Test fun removalWarningBelongsOnlyToTheFreshFallbackPrompt() = runBlocking {
+        val flow = UnlockFlow()
+        for (fresh in listOf(RequestStatus.NotAwaiting, RequestStatus.Unavailable, RequestStatus.Awaiting(ByteArray(16)))) {
+            flow.attempts(server, { true }) { check ->
+                if (check.fallback == null) {
+                    flow.interrupt()
+                    ManualFallback.Removed
+                } else {
+                    flow.checked(check, fresh)
+                    val prompt = flow.step as? UnlockStep.Prompt
+                    if (fresh is RequestStatus.Awaiting) {
+                        val entry = prompt!!.manualEntry(replaces = false, canSave = true)
+                        assertEquals("The saved passphrase may be incorrect. It has been removed.", entry.warning)
+                        assertTrue(entry.canSave)
+                        assertFalse(entry.replaces)
+                    } else assertNull(prompt)
+                    flow.interrupt()
+                    null
+                }
+            }
+            val next = flow.begin(server)!!
+            flow.checked(next, RequestStatus.Awaiting(ByteArray(16)))
+            assertNull((flow.step as UnlockStep.Prompt).manualEntry(false, true).warning)
+            flow.interrupt()
+        }
+        assertNull(ManualFallback.Manual.warning)
+    }
+
+    @Test fun fallbackAdviceEndsWithItsManualEntry() = runBlocking {
+        val flow = UnlockFlow()
+        for (reason in listOf(ManualFallback.Authentication, ManualFallback.ReadFailed, ManualFallback.Manual)) {
+            val check = flow.begin(server, reason)!!
+            flow.checked(check, RequestStatus.Awaiting(ByteArray(16)))
+            val prompt = flow.step as UnlockStep.Prompt
+            val entry = prompt.manualEntry(true, true)
+            assertNull(entry.warning)
+            assertEquals(reason.notice, entry.notice)
+            val sending = flow.take(prompt)!!
+            val result = sending.deliver(fixture { _, _, _ -> UnlockOutcome.OBSERVED_UNLOCKED }, byteArrayOf(1))
+            assertEquals(UnlockOutcome.OBSERVED_UNLOCKED, result.native)
+            flow.finish(sending)
+            val next = flow.begin(server)!!
+            flow.checked(next, RequestStatus.Awaiting(ByteArray(16)))
+            assertNull((flow.step as UnlockStep.Prompt).manualEntry(true, true).notice)
+            flow.interrupt()
+        }
+    }
+
     @Test fun retainedTargetAndRequestAreConsumedOnce() = runBlocking {
         val flow = UnlockFlow()
         val check = flow.begin(server)!!
@@ -76,9 +154,16 @@ class UnlockFlowTest {
         val sending = flow.take(prompt)!!
         val reply = CompletableDeferred<UnlockOutcome>()
         var sends = 0
+        val owned = byteArrayOf(1)
         val transaction = async(start = CoroutineStart.UNDISPATCHED) {
-            sending.deliver(fixture { _, _, _ -> sends++; reply.await() }, byteArrayOf(1))
+            sending.deliver(fixture { _, _, bytes ->
+                assertSame(owned, bytes)
+                assertEquals(1, bytes.single().toInt())
+                sends++
+                reply.await()
+            }, owned)
         }
+        assertArrayEquals(ByteArray(1), owned)
         checks.refreshAll(listOf(server), true, ::statusFailure) { error("Poll during unlock") }
         assertNull(checks.refresh(server.key, ::statusFailure) { error("Poll during unlock") })
         late.complete(Unit)

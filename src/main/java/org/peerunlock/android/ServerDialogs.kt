@@ -7,6 +7,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material3.*
@@ -73,11 +78,13 @@ internal fun IdentityDialog(model: PeerModel, close: () -> Unit) {
 }
 
 @Composable
-internal fun ServerEditor(original: SavedServer?, diagnostics: String?, dismiss: () -> Unit, save: (SavedServer, Boolean) -> Unit) {
+internal fun ServerEditor(original: SavedServer?, diagnostics: String?, dismiss: () -> Unit,
+    biometricSection: @Composable (SavedServer, Boolean) -> Unit, save: (SavedServer, Boolean) -> Unit) {
     val key = rememberSaveable { original?.key ?: UUID.randomUUID().toString() }
     var name by rememberSaveable { mutableStateOf(original?.name.orEmpty()) }
     var pin by rememberSaveable { mutableStateOf(original?.pin.orEmpty()) }
     var direct by rememberSaveable { mutableStateOf(original?.direct.orEmpty()) }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var advanced by rememberSaveable { mutableStateOf(original?.direct != null) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirm by remember { mutableStateOf<SavedServer?>(null) }
@@ -92,9 +99,8 @@ internal fun ServerEditor(original: SavedServer?, diagnostics: String?, dismiss:
                     PublicId(original.pin)
                     Text("New public ID")
                     PublicId(change.pin)
-                    Text("Verify the new ID against the intended server before accepting it.")
+                    Text("Verify the new ID against the intended server. Replacing it removes any saved passphrase.")
                 } else {
-                    diagnostics?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                     OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
                         label = { Text("Server name") }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
                     OutlinedTextField(pin, { pin = it }, Modifier.fillMaxWidth(), label = { Text("Server public ID") },
@@ -114,6 +120,17 @@ internal fun ServerEditor(original: SavedServer?, diagnostics: String?, dismiss:
                             supportingText = { Text("Use IP:port or [IPv6]:port for a direct-only connection. Leave blank for discovery and relays.") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                     }
+                    if (original != null) biometricSection(original,
+                        name == original.name && pin == original.pin && direct == original.direct.orEmpty())
+                    if (diagnostics != null) {
+                        TextButton(onClick = { showDiagnostics = !showDiagnostics }, modifier = Modifier.semantics {
+                            stateDescription = if (showDiagnostics) "Expanded" else "Collapsed"
+                        }) {
+                            Text("Diagnostics")
+                            Icon(if (showDiagnostics) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown, null)
+                        }
+                        if (showDiagnostics) Text(diagnostics, style = MaterialTheme.typography.bodyMedium)
+                    }
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             }
@@ -128,4 +145,45 @@ internal fun ServerEditor(original: SavedServer?, diagnostics: String?, dismiss:
                 }
             }) { Text(if (change == null) "Save" else "Replace ID") }
         }, dismissButton = { TextButton(onClick = close) { Text(if (change == null) "Cancel" else "Back") } })
+}
+
+@Composable
+internal fun BiometricSettings(states: Map<String, Boolean>?, key: String, editable: Boolean, supported: Boolean,
+                              save: () -> Unit, disable: () -> Unit) {
+    val verified = states?.get(key)
+    val colors = MaterialTheme.colorScheme
+    Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = colors.surfaceContainerHigh) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Biometric unlocking", style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(when (verified) {
+                    true -> Icons.Outlined.CheckCircle
+                    false -> Icons.Outlined.Info
+                    null -> Icons.Outlined.Lock
+                }, contentDescription = null, modifier = Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+                Text(when {
+                    states == null -> "Biometric storage unavailable"
+                    verified == null -> "Off"
+                    verified -> "Verified"
+                    else -> "Unverified"
+                })
+            }
+            if (states != null && (supported || verified != null)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val padding = PaddingValues(horizontal = 12.dp)
+                    if (supported) FilledTonalButton(onClick = save, enabled = editable, contentPadding = padding) {
+                        Icon(if (verified == null) Icons.Outlined.Lock else Icons.Outlined.Refresh, null, Modifier.size(ButtonDefaults.IconSize))
+                        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                        Text(if (verified == null) "Enable" else "Replace")
+                    }
+                    if (verified != null) FilledTonalButton(onClick = disable, enabled = editable, contentPadding = padding,
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.errorContainer, contentColor = colors.onErrorContainer)) {
+                        Icon(Icons.Outlined.Delete, null, Modifier.size(ButtonDefaults.IconSize))
+                        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                        Text("Disable")
+                    }
+                }
+            }
+        }
+    }
 }

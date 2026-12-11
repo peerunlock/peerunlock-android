@@ -1,5 +1,8 @@
 package org.peerunlock.android
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -9,7 +12,7 @@ import uniffi.peerunlock_mobile.RequestStatus
 import uniffi.peerunlock_mobile.Server
 import uniffi.peerunlock_mobile.UnlockOutcome
 
-internal data class UnlockResult(val status: ServerStatus, val detail: String)
+internal data class UnlockResult(val status: ServerStatus, val detail: String, val native: UnlockOutcome? = null)
 
 internal val UnlockOutcome.result get() = UnlockResult(when (this) {
     UnlockOutcome.OBSERVED_UNLOCKED -> ServerStatus.Unlocked
@@ -19,7 +22,7 @@ internal val UnlockOutcome.result get() = UnlockResult(when (this) {
     UnlockOutcome.STALE -> ServerStatus.RequestChanged
     UnlockOutcome.BUSY -> ServerStatus.Busy
     UnlockOutcome.UNAVAILABLE, UnlockOutcome.UNSUPPORTED_PASSPHRASE -> ServerStatus.UnlockUnavailable
-}, label)
+}, label, this)
 
 internal const val UNCONFIRMED =
     "Delivery unconfirmed. The server may have unlocked. Check it independently before another attempt."
@@ -57,12 +60,39 @@ internal fun connectionFailure(e: Exception): String = when (e) {
     else -> "Connection failed"
 }
 
+internal enum class ManualFallback(val warning: String? = null, val notice: String? = null) {
+    Manual,
+    Removed("The saved passphrase may be incorrect. It has been removed."),
+    Authentication(notice = "Biometric authentication is unavailable. Enter the disk passphrase."),
+    Unsupported(notice = "The backend cannot accept this passphrase. Enter another or replace it in Details."),
+    Unusable(notice = "Unusable saved passphrase removed. Enter the disk passphrase."),
+    ReadFailed(notice = "Could not read the saved passphrase. Manual entry is available."),
+    SaveFailed(notice = "Could not save the passphrase. Manual entry is available."),
+    RemovalFailed(notice = "Could not remove the unusable saved passphrase."),
+    CleanupIncomplete(notice = "Biometric key cleanup is incomplete. Manual entry is available.");
+
+    val storageIssue get() = when (this) {
+        ReadFailed, SaveFailed, RemovalFailed, CleanupIncomplete -> notice
+        else -> null
+    }
+}
+
 internal sealed interface UnlockStep {
     data object Idle : UnlockStep
-    class Checking(val server: SavedServer, val target: Server = server.target()) : UnlockStep
+    class Checking(val server: SavedServer, val target: Server = server.target(), val fallback: ManualFallback? = null) : UnlockStep
     class Prompt(val check: Checking, val request: ByteArray) : UnlockStep
     class Sending(val prompt: Prompt) : UnlockStep {
-        suspend fun deliver(session: ClientSessionInterface, bytes: ByteArray): UnlockResult = try {
+        suspend fun deliver(session: ClientSessionInterface, bytes: ByteArray): UnlockResult = coroutineScope {
+            // The pinned binding copies into its RustBuffer synchronously before suspending.
+            val delivery = try {
+                async(start = CoroutineStart.UNDISPATCHED) { nativeResult(session, bytes) }
+            } finally {
+                bytes.fill(0)
+            }
+            delivery.await()
+        }
+
+        private suspend fun nativeResult(session: ClientSessionInterface, bytes: ByteArray): UnlockResult = try {
             session.unlock(prompt.check.target, prompt.request, bytes).result
         } catch (e: ClientException) {
             // The library raises typed exceptions only before submission.
@@ -83,9 +113,19 @@ internal class UnlockFlow {
     var step: UnlockStep by mutableStateOf(UnlockStep.Idle)
         private set
 
-    fun begin(server: SavedServer): UnlockStep.Checking? {
+    suspend fun attempts(server: SavedServer, active: () -> Boolean,
+                         attempt: suspend (UnlockStep.Checking) -> ManualFallback?) {
+        var fallback: ManualFallback? = null
+        while (active()) {
+            val check = begin(server, fallback) ?: return
+            // A fallback is a new authenticated check. It can only open manual entry.
+            fallback = attempt(check) ?: return
+        }
+    }
+
+    fun begin(server: SavedServer, fallback: ManualFallback? = null): UnlockStep.Checking? {
         if (step != UnlockStep.Idle) return null
-        return UnlockStep.Checking(server).also { step = it }
+        return UnlockStep.Checking(server, fallback = fallback).also { step = it }
     }
 
     fun checked(check: UnlockStep.Checking, status: RequestStatus) {

@@ -38,7 +38,7 @@ android {
     buildToolsVersion = "35.0.0"
     defaultConfig {
         applicationId = "org.peerunlock.android"
-        minSdk = 28
+        minSdk = 30
         targetSdk = 35
         versionCode = releaseCode.toInt()
         versionName = releaseVersion

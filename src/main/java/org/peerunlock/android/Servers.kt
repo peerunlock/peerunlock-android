@@ -35,13 +35,66 @@ private fun validSocket(value: String): Boolean {
 }
 
 internal class ServerStore(context: Context, name: String = "servers.db") :
-    SQLiteOpenHelper(context, File(context.noBackupFilesDir, name).path, null, 1, {
+    SQLiteOpenHelper(context, File(context.noBackupFilesDir, name).path, null, 2, {
         throw android.database.sqlite.SQLiteDatabaseCorruptException("Unreadable server database")
-    }) {
+    }), CredentialRecords {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE servers (id TEXT PRIMARY KEY, name TEXT NOT NULL, pin TEXT NOT NULL, direct TEXT)")
+        createCredentials(db)
     }
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = error("Unsupported server database")
+
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        check(old == 1 && new == 2)
+        createCredentials(db)
+    }
+
+    private fun createCredentials(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE credentials (
+            server TEXT PRIMARY KEY NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+            nonce BLOB NOT NULL, ciphertext BLOB NOT NULL, verified INTEGER NOT NULL DEFAULT 0)""")
+        db.execSQL("""CREATE TRIGGER forget_changed_pin AFTER UPDATE OF pin ON servers
+            WHEN NEW.pin != OLD.pin BEGIN DELETE FROM credentials WHERE server=OLD.id; END""")
+    }
+
+    override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
+
+    override fun credentialStates(): Map<String, Boolean> = readableDatabase.rawQuery("SELECT server,verified FROM credentials", null).use {
+        buildMap { while (it.moveToNext()) put(it.getString(0), it.getInt(1) != 0) }
+    }
+
+    override fun verification(id: String): Boolean? = readableDatabase.rawQuery(
+        "SELECT verified FROM credentials WHERE server=?", arrayOf(id)
+    ).use { if (it.moveToFirst()) it.getInt(0) != 0 else null }
+
+    fun envelope(id: String): Envelope = readableDatabase.rawQuery(
+        """SELECT CASE WHEN typeof(nonce)='blob' AND length(nonce)=12 THEN nonce END,
+            CASE WHEN typeof(ciphertext)='blob' AND length(ciphertext) BETWEEN 17 AND 271 THEN ciphertext END
+            FROM credentials WHERE server=?""", arrayOf(id)
+    ).use {
+        check(it.moveToFirst())
+        if (it.isNull(0) || it.isNull(1)) throw UnusableCredential()
+        Envelope(it.getBlob(0), it.getBlob(1))
+    }
+
+    override fun insertCredential(server: SavedServer, envelope: Envelope) {
+        writableDatabase.compileStatement("""INSERT INTO credentials(server,nonce,ciphertext)
+            SELECT id,?,? FROM servers WHERE id=? AND pin=?""").use {
+            it.bindBlob(1, envelope.nonce)
+            it.bindBlob(2, envelope.ciphertext)
+            it.bindString(3, server.key)
+            it.bindString(4, server.pin)
+            check(it.executeInsert() != -1L)
+        }
+    }
+
+    override fun verifyCredential(id: String) {
+        val values = ContentValues().apply { put("verified", 1) }
+        check(writableDatabase.update("credentials", values, "server=?", arrayOf(id)) == 1)
+    }
+
+    override fun deleteCredential(id: String) {
+        writableDatabase.delete("credentials", "server=?", arrayOf(id))
+    }
 
     fun list(): List<SavedServer> = readableDatabase.rawQuery(
         "SELECT id,name,pin,direct FROM servers ORDER BY name COLLATE NOCASE,id", null

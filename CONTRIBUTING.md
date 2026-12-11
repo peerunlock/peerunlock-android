@@ -98,6 +98,8 @@ Run `nix run .#test-device` for the full suite. If multiple devices are connecte
 ANDROID_SERIAL=DEVICE_SERIAL nix run .#test-device -- org.peerunlock.android.StatusCancellationTest
 ```
 
+For the one-time biometric device checks, see the [Review 47B handoff](review/47A-biometric-unlocking.md#review-47b-handoff).
+
 ## Local release signing
 
 Follow the [maintainer workflow](release/README.md#routine-release) for version preparation, tagging, local reproduction, signing and publication. The release guide also covers public verification and disposable signing tests.

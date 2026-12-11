@@ -12,7 +12,7 @@ When a server restarts and waits for its LUKS disk passphrase, you can check its
 
 **[Download the latest official GitHub release](https://github.com/peerunlock/peerunlock-android/releases/latest)**
 
-Requires **Android 9 (API 28) or later** on **arm64-v8a** or **x86_64**.
+Requires **Android 11 (API 30) or later** on **arm64-v8a** or **x86_64**.
 
 - `peerunlock-android-v<VERSION>.apk` is the signed APK. Verify it before opening it on your device to install.
 - `peerunlock-android-v<VERSION>-unsigned.apk` is for comparing reproducible builds.
@@ -45,6 +45,10 @@ For optional updates, add the official PeerUnlock Android repository to Obtainiu
 2. Tap **Add server**. Enter a name and the server’s public ID after verifying it at the server console. Leave the direct address blank for discovery and relay support, or enter a numeric IP address and port under **Advanced settings** for a direct-only connection.
 3. Tap a server marked **Awaiting unlock**. The app checks server status on launch, when you return to the app and periodically while it’s active. You can also pull down to refresh. Before asking for the disk passphrase, the app checks the pinned server’s status again. Enter the passphrase and tap **Unlock** to submit once for that request.
 
+On devices with eligible hardware and an enrolled strong biometric, choose **Unlock and save** or enable **Biometric unlocking** in a server’s **Details**. Tap a server marked **Awaiting unlock** to check for a fresh request and authorize one unlock with its saved passphrase. Tapping an unreachable or unchecked server refreshes its status. Each save and each biometric unlock requires authentication. You can always enter the disk passphrase manually. **Verified** means a disk unlock was observed after submission. A new request after submission removes the saved credential and offers manual entry.
+
+Replacing a saved passphrase discards the previous one, even if replacement is interrupted. Saved passphrases cannot be revealed or exported. Losing the key or invalidating it through a biometric enrollment or lock-screen change requires manual entry.
+
 If the first check takes longer than five seconds, the row shows **Unreachable** while the check continues. A later response updates the row. Open **Details** to see whether the check is still pending or why it failed.
 
 The server row shows the unlock outcome. If delivery or the result is uncertain, check the server independently before trying again. A disk unlock confirms that the volume opened. Verify separately that the server finished booting.
@@ -56,7 +60,7 @@ The server row shows the unlock outcome. If delivery or the result is uncertain,
 - **Authenticated connections.** PeerUnlock verifies the server's enrolled identity before requesting your disk passphrase.
 - **Hybrid post-quantum key establishment.** End-to-end connections require both classical and post-quantum key establishment.
 - **Protected client identity.** Your private identity is encrypted at rest using an Android Keystore-backed key.
-- **No stored passphrases.** Disk passphrases are entered when needed and are not saved by the application.
+- **Optional passphrase storage.** A saved disk passphrase is encrypted with a hardware-backed Android Keystore key bound to this server and installation. Any eligible biometric already enrolled on the phone can authorize use. The ciphertext length can disclose approximate passphrase length. A compromised app process, malicious signed update, hostile keyboard or compromised operating system can capture plaintext during entry or use.
 - **Explicit unlocking.** The application never automatically submits a passphrase. Sensitive input is protected against screenshots.
 
 See the [main PeerUnlock project](https://github.com/peerunlock/peerunlock) for architecture and security details.
