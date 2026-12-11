@@ -1,6 +1,8 @@
 package org.peerunlock.android
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -62,6 +64,9 @@ class StatusChecksTest {
                 checks.recordOutcome("lab", result)
                 val error = statusFailure(failure)
                 checks.record("lab", error)
+                assertTrue(error is ServerStatus.Error)
+                assertEquals("Status unavailable", error.label)
+                assertEquals(connectionFailure(failure), error.detail)
                 assertSame(error, checks.displayedStatus("lab"))
                 assertEquals(result, checks.outcome("lab"))
             }
@@ -156,7 +161,14 @@ class StatusChecksTest {
         fun groups() = groupServers(entries, statuses::getValue).values.map { rows -> rows.map { it.key } }
         assertEquals(listOf(listOf("c", "g"), listOf("d", "f"), listOf("b", "e", "h"), listOf("a")), groups())
         assertNotEquals(states[3].label, states[5].label)
-        assertEquals("Connection timed out", states.last().label)
+        assertEquals(ServerStatus.BackendUnavailable, states[3])
+        assertEquals("Unlock unavailable", states[3].label)
+        for (status in listOf(states.first(), states.last())) {
+            assertTrue(status is ServerStatus.UnreachableRow)
+            assertEquals("Unreachable", status.label)
+        }
+        assertEquals("Server unreachable", states.first().detail)
+        assertEquals("Connection timed out", states.last().detail)
         statuses[entries.first()] = ServerStatus.Awaiting
         assertEquals(listOf(listOf("a", "c", "g"), listOf("d", "f"), listOf("b", "e", "h")), groups())
     }
@@ -242,7 +254,7 @@ class StatusChecksTest {
         val reply = CompletableDeferred<ServerStatus>()
         checks.refreshAll(listOf(row), false, unexpected) { reply.await() }
         assertFalse(checks.rowProgress(row.key))
-        val joined = checks.refresh(row.key, unexpected) { error("Duplicate") }!!
+        val joined = checks.refresh(row.key, unexpected) { reply.await() }!!
         assertTrue(checks.rowProgress(row.key))
         checks.refreshAll(listOf(row), true, unexpected) { error("Duplicate") }
         assertFalse(checks.rowProgress(row.key))
@@ -339,41 +351,150 @@ class StatusChecksTest {
         checks.stop()
     }
 
-    @Test(timeout = 5000) fun overlappingPullTimerAndRowRequestsShareWorkAndStayBounded() = runBlocking {
-        val checks = StatusChecks(this)
+    @Test(timeout = 10000) fun presentationExpiresWhileReadsCanStillPublish() = runBlocking {
+        var now = 10L
+        val checks = StatusChecks(this, now = { now })
         checks.start {}
+        val reply = CompletableDeferred<Unit>()
+        val pulled = server("pull")
+        checks.record(pulled.key, ServerStatus.Awaiting)
+        checks.refreshAll(listOf(pulled), true, ::statusFailure) {
+            reply.await()
+            throw ClientException.KeyExchange("fixture")
+        }
+        val late = checks.refresh("new", unexpected, explicit = false) {
+            reply.await()
+            ServerStatus.NotAwaiting
+        }!!
+        val row = checks.refresh("row", ::statusFailure) { reply.await(); throw ClientException.TimedOut("fixture") }!!
+        assertTrue(checks.pullRefreshing)
+        assertFalse(checks.rowProgress("row"))
+        assertSame(ServerStatus.Checking, checks["new"])
+        now = 20
+        delay(STATUS_PRESENTATION_MS + 100)
+        assertFalse(checks.pullRefreshing)
+        assertFalse(checks.rowProgress("row"))
+        assertFalse(checks.rowProgress("new"))
+        assertNull(checks.times("new").check)
+        assertSame(ServerStatus.Unchecked, checks["untouched"])
+        assertSame(ServerStatus.Pending, checks["new"])
+        val pending = checks.displayedStatus("row")
+        assertTrue(pending is ServerStatus.UnreachableRow)
+        assertEquals("Unreachable", pending.label)
+        assertEquals("Status check pending", pending.detail)
+        assertNull(checks.rowTime("row", pending))
+        assertNull(checks.times("row").check)
+        assertSame(ServerStatus.Awaiting, checks[pulled.key])
+        assertEquals(10L, checks.times(pulled.key).check)
+        reply.complete(Unit)
+        late.join()
+        row.join()
+        assertSame(ServerStatus.TimedOut, checks["row"])
+        assertEquals(pending.label, checks["row"].label)
+        assertEquals("Connection timed out", checks["row"].detail)
+        assertEquals(20L, checks.times("row").check)
+        assertSame(ServerStatus.NotAwaiting, checks["new"])
+        assertEquals(20L, checks.times("new").check)
+        assertEquals("Required key exchange verification failed", checks[pulled.key].detail)
+        checks.stop()
+    }
+
+    @Test fun rowTapSupersedesOnlyItsAutomaticRead() = runBlocking {
+        var now = 1L
+        val checks = StatusChecks(this, now = { now })
+        checks.start {}
+        val release = CompletableDeferred<Unit>()
+        val retired = checks.refresh("lab", unexpected, explicit = false) {
+            withContext(NonCancellable) { release.await() }
+            error("Late error")
+        }!!
+        val sibling = checks.refresh("peer", unexpected, explicit = false) {
+            release.await()
+            ServerStatus.NotAwaiting
+        }!!
+        yield()
+        checks.refresh("lab", unexpected) { ServerStatus.Awaiting }!!.join()
+        assertTrue(retired.isCancelled)
+        now++
+        release.complete(Unit)
+        retired.join()
+        sibling.join()
+        assertSame(ServerStatus.Awaiting, checks["lab"])
+        assertEquals(1L, checks.times("lab").check)
+        assertSame(ServerStatus.NotAwaiting, checks["peer"])
+        checks.stop()
+    }
+
+    @Test fun explicitAgeStartsInsidePermitAndJoinsDoNotRenewIt() = runBlocking {
+        var clock = 0L
+        val checks = StatusChecks(this, elapsedMillis = { clock })
+        checks.start {}
+        val slots = (1..4).map { checks.refresh("busy$it", unexpected) { awaitCancellation() }!! }
+        val late = CompletableDeferred<Unit>()
+        val queued = checks.refresh("lab", unexpected) {
+            withContext(NonCancellable) { late.await() }
+            ServerStatus.Unreachable
+        }!!
+        yield()
+        clock = 30_000
+        fun duplicate(explicit: Boolean = true) =
+            checks.refresh("lab", unexpected, explicit) { error("Duplicate") }
+        assertSame(queued, duplicate())
+        slots.first().cancel()
+        slots.first().join()
+        yield()
+        clock += EXPLICIT_COALESCING_MS - 1
+        assertSame(queued, duplicate())
+        clock++
+        assertSame(queued, duplicate(explicit = false))
+        val replacement = checks.refresh("lab", unexpected) { ServerStatus.Awaiting }!!
+        assertTrue(queued.isCancelled)
+        slots.last().cancel()
+        replacement.join()
+        late.complete(Unit)
+        queued.join()
+        assertSame(ServerStatus.Awaiting, checks["lab"])
+        checks.stop()
+    }
+
+    @Test(timeout = 5000) fun pullReplacesAutomaticBatchAndCoalescesQueuedExplicitRows() = runBlocking {
+        val checks = StatusChecks(this, elapsedMillis = { 0L })
         val entries = (1..10).map { server(it.toString()) }
-        val releases = entries.associateWith { CompletableDeferred<Unit>() }
+        val reply = CompletableDeferred<Unit>()
         var active = 0
         var peak = 0
-        val calls = mutableListOf<SavedServer>()
-        val read: suspend (SavedServer) -> ServerStatus = { row ->
+        val automatic = mutableListOf<SavedServer>()
+        val explicit = mutableListOf<SavedServer>()
+        suspend fun read(row: SavedServer, calls: MutableList<SavedServer>): ServerStatus {
             calls.add(row)
             peak = maxOf(peak, ++active)
-            releases.getValue(row).await()
-            active--
-            ServerStatus.NotAwaiting
+            try {
+                reply.await()
+                return ServerStatus.NotAwaiting
+            } finally {
+                active--
+            }
         }
-        val first = entries.first()
-        checks.record(first.key, ServerStatus.Awaiting)
-        checks.refresh(first.key, unexpected) { read(first) }
-        checks.refreshAll(entries, false, unexpected, read)
+        checks.start {}
+        checks.record(entries.first().key, ServerStatus.Awaiting)
+        checks.refreshAll(entries, false, unexpected) { read(it, automatic) }
         yield()
-        assertTrue(checks.rowProgress(first.key))
-        assertEquals(4, active)
-        assertSame(ServerStatus.Awaiting, checks[first.key])
-        releases.getValue(first).complete(Unit)
-        yield()
-        assertSame(ServerStatus.NotAwaiting, checks[first.key])
-        checks.refreshAll(entries, true, unexpected, read)
-        checks.refreshAll(entries, false, unexpected, read)
-        checks.refresh(entries[1].key, unexpected) { error("Duplicate") }
+        assertSame(ServerStatus.Awaiting, checks[entries.first().key])
+        assertFalse(checks.rowProgress(entries.first().key))
+        assertTrue(checks.rowProgress(entries[1].key))
+        assertEquals(entries.take(4), automatic)
+        checks.refreshAll(entries, true, unexpected) { read(it, explicit) }
+        checks.refreshAll(entries, true, unexpected) { error("Duplicate pull") }
+        checks.refreshAll(entries, false, unexpected) { error("Overlapping tick") }
+        checks.refresh(entries.last().key, unexpected) { error("Duplicate row check") }
         assertTrue(checks.pullRefreshing)
         assertFalse(checks.rowProgress(entries[1].key))
-        releases.values.forEach { it.complete(Unit) }
+        reply.complete(Unit)
         while (checks.pullRefreshing) yield()
+        assertEquals(entries, explicit)
+        assertEquals(entries.take(4), automatic)
         assertEquals(4, peak)
-        assertEquals(entries, calls)
+        assertEquals(0, active)
         checks.stop()
     }
 }

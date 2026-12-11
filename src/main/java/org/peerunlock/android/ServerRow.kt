@@ -102,7 +102,7 @@ internal fun ServerRow(server: SavedServer, status: ServerStatus, timestamp: Row
                     if (sending || checking) CircularProgressIndicator(Modifier.size(24.dp)
                         .semantics { stateDescription = if (sending) "Unlocking" else "Checking status" },
                         color = foreground, strokeWidth = 2.dp)
-                    else if (status == ServerStatus.Unreachable || status == ServerStatus.TimedOut)
+                    else if (status is ServerStatus.UnreachableRow)
                         Icon(painterResource(R.drawable.ic_server_disconnected), null, modifier = Modifier.size(26.dp))
                     else Icon(when (status) {
                         ServerStatus.Awaiting, ServerStatus.StillLocked -> Icons.Outlined.Lock
@@ -114,11 +114,8 @@ internal fun ServerRow(server: SavedServer, status: ServerStatus, timestamp: Row
             }
             Column(Modifier.weight(1f)) {
                 Text(server.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                StatusLine(when {
-                    sending && cancelling -> "Stopping…"
-                    status is ServerStatus.Error -> "Status unavailable"
-                    else -> status.label
-                }, timestamp.takeUnless { actionsVisible }, clock)
+                StatusLine(if (sending && cancelling) "Stopping…" else status.label,
+                    timestamp.takeUnless { actionsVisible }, clock)
             }
             if (sending) TextButton(onClick = stopWaiting, enabled = !cancelling) { Text("Stop waiting") }
             else if (awaiting && !actionsVisible) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Tap to unlock",

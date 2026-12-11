@@ -3,6 +3,9 @@ package org.peerunlock.android
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -53,6 +56,40 @@ class UnlockFlowTest {
         assertSame(UnlockStep.Idle, flow.step)
         assertNull(flow.take(prompt))
         assertEquals(1, calls)
+    }
+
+    @Test fun retiredPollAndExplicitRefreshCannotInterruptPendingSubmission() = runBlocking {
+        val checks = StatusChecks(this)
+        checks.start {}
+        val late = CompletableDeferred<Unit>()
+        val poll = checks.refresh(server.key, ::statusFailure, explicit = false) {
+            withContext(NonCancellable) { late.await() }
+            ServerStatus.NotAwaiting
+        }!!
+        yield()
+        val flow = UnlockFlow()
+        val fresh = flow.begin(server)!!
+        checks.stop()
+        checks.record(server.key, ServerStatus.Awaiting)
+        flow.checked(fresh, RequestStatus.Awaiting(ByteArray(16)))
+        val prompt = flow.step as UnlockStep.Prompt
+        val sending = flow.take(prompt)!!
+        val reply = CompletableDeferred<UnlockOutcome>()
+        var sends = 0
+        val transaction = async(start = CoroutineStart.UNDISPATCHED) {
+            sending.deliver(fixture { _, _, _ -> sends++; reply.await() }, byteArrayOf(1))
+        }
+        checks.refreshAll(listOf(server), true, ::statusFailure) { error("Poll during unlock") }
+        assertNull(checks.refresh(server.key, ::statusFailure) { error("Poll during unlock") })
+        late.complete(Unit)
+        poll.join()
+        assertSame(ServerStatus.Awaiting, checks[server.key])
+        assertTrue(transaction.isActive)
+        assertNull(flow.take(prompt))
+        reply.complete(UnlockOutcome.OBSERVED_UNLOCKED)
+        assertSame(ServerStatus.Unlocked, transaction.await().status)
+        assertTrue(flow.finish(sending))
+        assertEquals(1, sends)
     }
 
     @Test fun cancellationKeepsTheNativePhaseUntilItsResultArrives() = runBlocking {

@@ -45,7 +45,9 @@ For optional updates, add the official PeerUnlock Android repository to Obtainiu
 2. Tap **Add server**. Enter a name and the server’s public ID after verifying it at the server console. Leave the direct address blank for discovery and relay support, or enter a numeric IP address and port under **Advanced settings** for a direct-only connection.
 3. Tap a server marked **Awaiting unlock**. The app checks server status on launch, when you return to the app and periodically while it’s active. You can also pull down to refresh. Before asking for the disk passphrase, the app checks the pinned server’s status again. Enter the passphrase and tap **Unlock** to submit once for that request.
 
-The server row shows the outcome. If delivery or the result is uncertain, check the server independently before trying again. A disk unlock confirms that the volume opened. Verify separately that the server finished booting.
+If the first check takes longer than five seconds, the row shows **Unreachable** while the check continues. A later response updates the row. Open **Details** to see whether the check is still pending or why it failed.
+
+The server row shows the unlock outcome. If delivery or the result is uncertain, check the server independently before trying again. A disk unlock confirms that the volume opened. Verify separately that the server finished booting.
 
 **Uninstalling PeerUnlock or clearing its app data removes the phone’s client identity and saved servers.** If you lose the identity, remove its public ID from each server’s allowlist. Create a new identity, enroll it on each server and add the servers to the app again.
 

@@ -185,7 +185,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
         val times = checks.times(server.key)
         val format = DateFormat.getDateTimeInstance()
         fun line(label: String, millis: Long?) = millis?.let { "$label: ${format.format(Date(it))}" }
-        return listOfNotNull(checks.outcome(server.key)?.detail, "Latest status: ${reachability(server).label}",
+        return listOfNotNull(checks.outcome(server.key)?.detail, "Latest status: ${reachability(server).detail}",
             line("Last status check", times.check), line("Last unlock attempt", times.attempt),
             line("Last unlock outcome", times.outcome.takeUnless { checks.outcome(server.key)?.status == ServerStatus.Unlocked }),
             line("Last successful unlock", times.success)).joinToString("\n")

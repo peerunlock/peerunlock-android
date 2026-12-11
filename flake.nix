@@ -31,6 +31,10 @@
           unsignedRelease = apk.override { release = true; };
           shell = pkgs.mkShell (env // { packages = tools; });
           install = pkgs.callPackage ./nix/install.nix { inherit apk sdkRoot jdk; };
+          testDevice = install.override {
+            apk = apk.override { instrumentation = true; };
+            testDevice = true;
+          };
           signRelease = pkgs.writeShellApplication {
             name = "sign-peerunlock-release";
             runtimeInputs = with pkgs; [ bash coreutils git gnugrep gawk diffutils unzip openssl jdk ];
@@ -67,6 +71,7 @@
             (command: app (pkgs.lib.getExe (releaseCommand command))) // {
             sign-release = app (pkgs.lib.getExe signRelease);
             install = app (pkgs.lib.getExe install);
+            test-device = app (pkgs.lib.getExe testDevice);
             update-deps = app (toString apk.mitmCache.updateScript);
           };
         };

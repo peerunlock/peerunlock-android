@@ -22,6 +22,7 @@ The APK is at `build/outputs/apk/debug/peerunlock-android-debug-unsigned.apk`. O
 | `nix develop` | Open a shell with Gradle, JDK 17 and the Android SDK. The supplied `.envrc` also supports direnv. |
 | `nix run .#update-deps` | Regenerate `package-deps.json` after a Gradle dependency, mobile archive or tooling change. |
 | `nix run .#install` | Build, sign locally and install on the selected adb device. Set `ANDROID_SERIAL` to select among devices. |
+| `nix run .#test-device` | Install the development app and test APK as updates and run the Android instrumentation suite. |
 | `nix run ./tools/agents` | Launch the upstream coding jail for this checkout on x86_64 Linux. |
 
 The Nix package and checks replay the Nixpkgs Gradle MITM cache, with artifact hashes pinned in `package-deps.json`. An ordinary Gradle invocation, including one in `nix develop`, uses Gradle's repository and cache settings independently of that manifest.
@@ -86,6 +87,16 @@ The installer keeps its keystore at `${XDG_DATA_HOME:-$HOME/.local/share}/peerun
 **For an existing installation**, copy the keystore that signed the installed APK to that path before the first update, with file mode `0600`. The previous installer used `${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore` with alias `androiddebugkey` and the standard Android debug passwords. This preserves the certificate for future updates.
 
 Android rejects updates signed with a different certificate. If that happens, leave the app installed and restore the matching key before retrying. Uninstalling or clearing data loses the enrolled identity.
+
+## Instrumentation on an enrolled device
+
+**Never run Gradle connected-device tasks such as `connectedDebugAndroidTest` or `connectedAndroidTest` on an enrolled device.** They can uninstall PeerUnlock and erase its enrolled identity and saved servers.
+
+Run `nix run .#test-device` for the full suite. If multiple devices are connected, set `ANDROID_SERIAL` to the target serial. To run one class, pass its fully qualified name.
+
+```sh
+ANDROID_SERIAL=DEVICE_SERIAL nix run .#test-device -- org.peerunlock.android.StatusCancellationTest
+```
 
 ## Local release signing
 

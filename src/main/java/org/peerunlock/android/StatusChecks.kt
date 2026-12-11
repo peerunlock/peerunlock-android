@@ -1,5 +1,6 @@
 package org.peerunlock.android
 
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -16,9 +17,12 @@ import kotlinx.coroutines.sync.withPermit
 import uniffi.peerunlock_mobile.ClientException
 import uniffi.peerunlock_mobile.RequestStatus
 
+internal const val STATUS_PRESENTATION_MS = 5_000L
+internal const val EXPLICIT_COALESCING_MS = 2_000L
+
 internal enum class ServerSection { Active, Awaiting, Outcome, Reachable, Unknown, Unreachable }
 
-internal sealed class ServerStatus(val section: ServerSection, val label: String) {
+internal sealed class ServerStatus(val section: ServerSection, val label: String, val detail: String = label) {
     data object Unlocking : ServerStatus(ServerSection.Active, "Unlocking…")
     data object Unlocked : ServerStatus(ServerSection.Outcome, "Unlocked")
     data object StillLocked : ServerStatus(ServerSection.Awaiting, "Still locked")
@@ -33,9 +37,11 @@ internal sealed class ServerStatus(val section: ServerSection, val label: String
     data object BackendUnavailable : ServerStatus(ServerSection.Reachable, "Unlock unavailable")
     data object Unchecked : ServerStatus(ServerSection.Unknown, "Unchecked")
     data object Checking : ServerStatus(ServerSection.Unknown, "Checking…")
-    data object Unreachable : ServerStatus(ServerSection.Unreachable, "Not reachable")
-    data object TimedOut : ServerStatus(ServerSection.Unknown, "Connection timed out")
-    class Error(message: String) : ServerStatus(ServerSection.Unknown, message)
+    sealed class UnreachableRow(section: ServerSection, detail: String) : ServerStatus(section, "Unreachable", detail)
+    data object Pending : UnreachableRow(ServerSection.Unknown, "Status check pending")
+    data object Unreachable : UnreachableRow(ServerSection.Unreachable, "Server unreachable")
+    data object TimedOut : UnreachableRow(ServerSection.Unknown, "Connection timed out")
+    class Error(message: String) : ServerStatus(ServerSection.Unknown, "Status unavailable", message)
 }
 
 internal val RequestStatus.rowStatus get() = when (this) {
@@ -78,12 +84,15 @@ internal fun relativeTime(millis: Long, now: Long): String {
 internal class StatusChecks(
     private val scope: CoroutineScope,
     private val now: () -> Long = System::currentTimeMillis,
-    private val elapsedMillis: () -> Long = now,
+    private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000 },
     private val nextTick: suspend () -> Unit = { delay(30_000) },
 ) {
     private val slots = Semaphore(4)
-    private class Read(val job: Job, explicit: Boolean) {
-        var explicit by mutableStateOf(explicit)
+    private class Read(val explicit: Boolean, pulled: Boolean) {
+        lateinit var job: Job
+        var startedAt: Long? = null
+        var presenting by mutableStateOf(true)
+        var pulled by mutableStateOf(pulled)
     }
 
     private val jobs = mutableStateMapOf<String, Read>()
@@ -158,17 +167,18 @@ internal class StatusChecks(
 
     private var ticker: Job? = null
     private var batch = emptyList<Job>()
-    var pullRefreshing by mutableStateOf(false)
-        private set
-
-    fun isChecking(key: String) = key in jobs
+    val pullRefreshing by derivedStateOf { jobs.values.any { it.pulled && it.presenting } }
 
     fun rowProgress(key: String): Boolean {
         val read = jobs[key] ?: return false
-        return !pullRefreshing && (read.explicit || (key !in results && visibleOutcome(key) == null))
+        return read.presenting && !pullRefreshing && (read.explicit || (key !in results && visibleOutcome(key) == null))
     }
 
-    operator fun get(key: String) = results[key] ?: if (isChecking(key)) ServerStatus.Checking else ServerStatus.Unchecked
+    operator fun get(key: String) = results[key] ?: when (jobs[key]?.presenting) {
+        true -> ServerStatus.Checking
+        false -> ServerStatus.Pending
+        null -> ServerStatus.Unchecked
+    }
 
     fun start(onTick: () -> Unit) {
         if (ticker != null) return
@@ -189,7 +199,6 @@ internal class StatusChecks(
         val pending = jobs.values.toList()
         jobs.clear()
         pending.forEach { it.job.cancel() }
-        pullRefreshing = false
     }
 
     fun record(key: String, status: ServerStatus?) {
@@ -200,39 +209,54 @@ internal class StatusChecks(
     fun refreshAll(servers: List<SavedServer>, pulled: Boolean, failure: (Exception) -> ServerStatus,
                    read: suspend (SavedServer) -> ServerStatus) {
         if (ticker == null) return
-        if (batch.none { it.isActive }) {
-            batch = servers.mapNotNull { server -> refresh(server.key, failure, explicit = false) { read(server) } }
+        if (!pulled && batch.any { it.isActive }) return
+        batch = servers.mapNotNull { server ->
+            refresh(server.key, failure, explicit = pulled, pulled = pulled) { read(server) }
         }
-        if (pulled) pullRefreshing = jobs.isNotEmpty()
     }
 
     fun refresh(key: String, failure: (Exception) -> ServerStatus, explicit: Boolean = true,
-                read: suspend () -> ServerStatus): Job? {
+                pulled: Boolean = false, read: suspend () -> ServerStatus): Job? {
         if (ticker == null) return null
-        jobs[key]?.let {
-            if (explicit) it.explicit = true
-            return it.job
+        jobs[key]?.let { current ->
+            val start = current.startedAt
+            val compatible = current.explicit && (start == null || elapsedMillis() - start < EXPLICIT_COALESCING_MS)
+            if (!explicit || compatible) {
+                if (pulled) current.pulled = true
+                return current.job
+            }
+            jobs.remove(key)
+            current.job.cancel()
         }
+        val owner = Read(explicit, pulled)
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            val owner = coroutineContext[Job]
+            // Presentation includes queue time. Only execution time counts toward replacement.
+            val indicator = launch(start = CoroutineStart.UNDISPATCHED) {
+                delay(STATUS_PRESENTATION_MS)
+                owner.presenting = false
+            }
             try {
-                val result = slots.withPermit { read() }
-                if (isActive && jobs[key]?.job === owner) publish(key, result)
+                val result = slots.withPermit {
+                    owner.startedAt = elapsedMillis()
+                    read()
+                }
+                if (isActive && jobs[key] === owner) publish(key, result)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: ClientException.Cancelled) {
                 // Native cancellation is not a completed reachability check.
             } catch (e: Exception) {
-                if (isActive && jobs[key]?.job === owner) {
+                if (isActive && jobs[key] === owner) {
                     val result = failure(e)
-                    if (isActive && jobs[key]?.job === owner) publish(key, result)
+                    if (isActive && jobs[key] === owner) publish(key, result)
                 }
             } finally {
-                if (jobs[key]?.job === owner) jobs.remove(key)
-                if (jobs.isEmpty()) pullRefreshing = false
+                if (jobs[key] === owner) jobs.remove(key)
+                indicator.cancel()
             }
         }
-        jobs[key] = Read(job, explicit)
+        owner.job = job
+        jobs[key] = owner
         job.start()
         return job
     }
