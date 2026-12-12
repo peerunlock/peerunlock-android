@@ -160,11 +160,11 @@ class ReleaseTests(unittest.TestCase):
 
     def test_publication_requires_repository_immutability(self):
         for response in ('{"enabled": false}', '{}', '{"enabled": "true"}', subprocess.CalledProcessError(1, "gh")):
-            with self.subTest(response=response), patch.object(r, "output", side_effect=[response]) as api, \
+            with self.subTest(response=response), patch.object(r, "github_output", side_effect=[response]) as api, \
                  patch.object(r, "gh") as release_command:
                 with self.assertRaises((ValueError, subprocess.CalledProcessError)):
                     r.publish(self.root, self.info, False)
-                api.assert_called_once_with("gh", "api", "--hostname", "github.com",
+                api.assert_called_once_with("api", "--hostname", "github.com",
                                             "repos/peerunlock/peerunlock-android/immutable-releases")
                 release_command.assert_not_called()
 
@@ -212,7 +212,7 @@ class ReleaseTests(unittest.TestCase):
             else:
                 self.fail(op)
 
-        with patch.object(r, "output", return_value='{"enabled": true}'), patch.object(r, "gh", side_effect=github), \
+        with patch.object(r, "github_output", return_value='{"enabled": true}'), patch.object(r, "gh", side_effect=github), \
              patch.object(r, "remote_refs"), patch.object(r, "checked_tag"):
             with self.assertRaises(TimeoutError):
                 r.publish(self.root, info, False)

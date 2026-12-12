@@ -2,33 +2,32 @@
 
 ## Routine release
 
-From the checkout root on the release workstation, set the version and review the prepared changes in Fish.
+After qualifying the app, run this from the clean, synchronized `main` checkout on the release workstation. Replace `VERSION` with the release number.
 
-```fish
-set version 0.1.0  # Replace with the release version.
-git fetch origin --tags
-and nix run .#prepare-release -- "$version"
-and git diff -- VERSION VERSION_CODE
+```sh
+nix run .#ship -- VERSION
 ```
 
-Commit and push the reviewed changes to `main` through the usual workflow. Use your external keystore path below. Start with private storage disconnected. When the signer prompts for the password, attach the storage and enter the password at the hidden prompt.
+Add `--keystore /absolute/private/path/release.p12` to select the enrolled keystore. Otherwise ship uses `PEERUNLOCK_KEYSTORE` if set, or prompts for the path. Review the version diff and type `yes` to commit the two metadata files and push main over SSH. Enter the short-lived token at the hidden prompt. After checking GitHub access and release settings, ship pushes the annotated tag and starts the independent workstation build while tag CI runs.
 
-```fish
-nix run .#release-tag -- "$version"
-and env PEERUNLOCK_KEYSTORE=/absolute/private/path/peerunlock-production/release.p12 nix run .#release -- "$version"
-```
-
-After `release` succeeds, disconnect private storage and publish.
-
-```fish
-nix run .#publish -- "$version"
-```
+Attach private storage when the signer requests the keystore password at its hidden prompt. After signing, disconnect the storage, review the tag, commit, CI run and reproduced APK digest, and type `yes` to publish. Ship prints the release URL after verifying the published assets. A declined prompt leaves the preparation or verified checkpoints available for retry.
 
 ## One-time setup
 
-Use a trusted x86_64-linux workstation with unprivileged user and network namespaces, a complete checkout with the official repository as `origin`, and authenticated Git and GitHub CLI sessions. Immutable releases must be enabled for `peerunlock/peerunlock-android`, and the existing GitHub CLI session must be able to read that setting. Use one publisher per release. [GitHub immutable-releases API](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository)
+Use a trusted x86_64-linux workstation with unprivileged user and network namespaces and a complete checkout with `git@github.com:peerunlock/peerunlock-android.git` as the fetch and push origin. Configure Git SSH access and commit identity, enable immutable releases for the repository, and use one publisher per release. The flake supplies GitHub CLI, Android build tools 35.0.0 and JDK 17. Keep the production keystore on maintainer-controlled storage outside the checkout, development jail, Nix store, build inputs and CI. Use the existing enrolled identity for Android updates.
 
-Keep the production keystore and its credentials on maintainer-controlled storage outside the checkout, development jail, Nix store, build inputs and CI. The flake supplies Android build tools 35.0.0 and JDK 17. The enrollment and standalone signing examples use a POSIX shell.
+### Temporary GitHub authorization
+
+In GitHub settings, open **Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**. Select **peerunlock** as resource owner, **Only select repositories → peerunlock-android**, and a short expiration covering the build and publication window. Set these repository permissions. [GitHub token settings](https://github.com/settings/personal-access-tokens/new)
+
+| Permission | Access | Operations |
+| --- | --- | --- |
+| Metadata | Read | Confirm the official repository. [Repository API](https://docs.github.com/en/rest/repos/repos#get-a-repository) |
+| Actions | Read | Inspect the unsigned workflow, list matching runs and download their artifacts. [Runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow) · [Artifacts](https://docs.github.com/en/rest/actions/artifacts#download-an-artifact) |
+| Administration | Read | Check immutable releases before tagging and again before publication. [Immutable releases setting](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository) |
+| Contents | Read and write | Check the existing tag, inspect and create drafts, upload and download assets, and publish the verified draft. [Releases](https://docs.github.com/en/rest/releases/releases#create-a-release) · [Assets](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset) |
+
+Paste the token only at the hidden prompt. The tools supply it to GitHub CLI as a temporary `GH_TOKEN`. Keep it out of shell commands, files, Git, Nix and saved CLI configuration. Clearing the local value ends its use by ship. The token remains valid on GitHub until expiration or manual revocation in **Fine-grained tokens**.
 
 ### One-time enrollment
 
@@ -68,17 +67,23 @@ From the checkout, export the public certificate and pin its DER SHA-256. Verify
 
 ## Troubleshooting
 
-- **Preparation or tag push interrupted.** Repeat the same command with the same version. Preparation checks remote tags and their version codes. Tagging checks clean, synchronized `main` and the enrolled public certificate. It can push the existing annotated tag if it points to the reviewed commit.
-- **CI, local build or signing interrupted.** Repeat the command-scoped `release` invocation above. The tag push starts CI. The workstation forces a local rebuild with remote builders disabled and waits up to an hour for the matching tag-triggered run. Signing proceeds after the CI bundle passes provenance and checksum checks and the two APKs match byte for byte. The signer uses a temporary home, a minimal environment and a separate network namespace.
-- **Locating prepared assets.** Keep the private workstation state through publication. Under `$XDG_STATE_HOME` (default `~/.local/state`), `peerunlock-android/v<VERSION>/<COMMIT>/` contains the local build link, checked CI bundle and signed checkpoint. A retry rechecks completed checkpoints. The printed `assets/` directory holds the signed APK, unsigned APK, `SHA256SUMS` and `build.json`.
-- **Publication interrupted.** Inspect the release first. If it is already published, follow the public verification procedure below. For a draft, review the uploaded files before explicitly resuming.
+Rerun `ship` with the same version after an interruption. It accepts the validated unstaged preparation, a metadata-only commit awaiting push, or the same tagged commit on synchronized main. The existing release commands are also available separately from the checkout root. Substitute the release number for `VERSION`.
 
-```fish
-gh release view "v$version" --repo peerunlock/peerunlock-android --json isDraft,isImmutable,assets,url
+```sh
+nix run .#prepare-release -- VERSION
+nix run .#release-tag -- VERSION
+PEERUNLOCK_KEYSTORE=/absolute/private/path/release.p12 nix run .#release -- VERSION
+nix run .#publish -- VERSION
 ```
 
-```fish
-nix run .#publish -- "$version" --resume-draft
+Review, commit and push prepared metadata before standalone tagging. Tagging checks the enrolled certificate and clean, synchronized main and can retry the push of the same annotated tag. Standalone release and publish prompt for the scoped token. Release forces a local rebuild with remote builders disabled, waits for the exact successful tag run and compares the APKs byte for byte before signing in a separate network namespace.
+
+Under `$XDG_STATE_HOME` (default `~/.local/state`), `peerunlock-android/v<VERSION>/<COMMIT>/` holds the local build, checked CI bundle, signed checkpoint and final `assets/`. Keep this private state through publication. A retry verifies completed checkpoints.
+
+If publication stopped, inspect the release and its assets on GitHub. For an already published release, use public verification below. For an existing draft, explicitly reconcile it after inspection.
+
+```sh
+nix run .#publish -- VERSION --resume-draft
 ```
 
 Resumption accepts matching bytes and uploads missing files. Unexpected files or differing bytes require maintainer reconciliation. Publication rechecks the tag, CI evidence, metadata, signature and payload, downloads and compares the draft assets, then confirms immutability and the published bytes.

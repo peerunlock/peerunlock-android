@@ -1,6 +1,7 @@
 """Workstation release commands, run from the reviewed checkout root."""
 import argparse
 import fcntl
+import getpass
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import warnings
 from zipfile import BadZipFile
 
 TOOLS = Path(__file__).resolve().parent
@@ -22,6 +24,7 @@ REPO = "peerunlock/peerunlock-android"
 URL = f"https://github.com/{REPO}"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 WORKFLOW = "unsigned-release.yml"
+github_token = None
 
 
 def output(*args, **kwargs):
@@ -32,8 +35,26 @@ def git(*args):
     return output("git", "--no-replace-objects", *args)
 
 
+def github_output(*args, **kwargs):
+    require(github_token, "A temporary GitHub token is required")
+    executable = shutil.which("gh")
+    require(executable, "Missing GitHub CLI")
+    # All commands address github.com explicitly. Exclude credential helpers,
+    # pagers, Git, debug settings and the workstation's saved gh configuration.
+    with tempfile.TemporaryDirectory() as home:
+        env = {k: os.environ[k] for k in ("SSL_CERT_FILE", "SSL_CERT_DIR", "HTTPS_PROXY", "NO_PROXY")
+               if k in os.environ}
+        env.update(GH_TOKEN=github_token, HOME=home, GH_CONFIG_DIR=home, PATH="/nonexistent",
+                   GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1", LC_ALL="C")
+        return output(executable, *args, env=env, **kwargs)
+
+
 def gh(*args, **kwargs):
-    return output("gh", *args, "--repo", f"github.com/{REPO}", **kwargs)
+    return github_output(*args, "--repo", f"github.com/{REPO}", **kwargs)
+
+
+def repo_api(path=""):
+    return json.loads(github_output("api", "--hostname", "github.com", f"repos/{REPO}{path}"))
 
 
 def refs(lines):
@@ -50,12 +71,14 @@ def code(value):
     return int(value)
 
 
-def check_origin():
+def check_origin(ssh_only=False):
+    allowed = [f"git@github.com:{REPO}", f"ssh://git@github.com/{REPO}"]
+    if not ssh_only:
+        allowed.append(URL)
     for options in ([], ["--push"]):
         urls = git("remote", "get-url", "--all", *options, "origin").splitlines()
-        require(len(urls) == 1 and urls[0].removesuffix(".git") in
-                (URL, f"git@github.com:{REPO}", f"ssh://git@github.com/{REPO}"),
-                "Expected a single official GitHub origin for fetch and push")
+        require(len(urls) == 1 and urls[0].removesuffix(".git") in allowed,
+                "Expected the official origin for fetch and push (ship requires SSH)")
 
 
 def remote_refs():
@@ -315,17 +338,27 @@ def check_download(tag, assets, files):
             same(assets / name, directory / name)
 
 
-def publish(assets, info, resume):
-    settings = json.loads(output("gh", "api", "--hostname", "github.com", f"repos/{REPO}/immutable-releases"))
+def check_immutability():
+    settings = repo_api("/immutable-releases")
     require(isinstance(settings, dict) and settings.get("enabled") is True,
             f"Cannot confirm immutable releases are enabled for {REPO}")
-    tag = info["release_tag"]
+
+
+def publication_state(tag, resume):
     view = release_view(tag)
     if view:
         require(view["isDraft"], f"{tag} is already published")
-        require(resume, f"Inspect the existing draft, then use --resume-draft for {tag}")
+        require(resume, f"Inspect the existing draft, then use publish with --resume-draft for {tag}")
     else:
         require(not resume, f"No draft exists for {tag}")
+    return view
+
+
+def publish(assets, info, resume):
+    check_immutability()
+    tag = info["release_tag"]
+    view = publication_state(tag, resume)
+    if not view:
         gh("release", "create", tag, "--draft", "--verify-tag", "--target", info["source_commit"],
            "--title", f"PeerUnlock Android {tag}", "--notes", f"Unsigned build: {info['ci_run_url']}")
         view = release_view(tag)
@@ -352,17 +385,54 @@ def publish(assets, info, resume):
     print(final["url"])
 
 
+def ship_prepare(v):
+    require(git("branch", "--show-current") == "main", "Expected main")
+    git("fetch", "--tags", "origin", "refs/heads/main")
+    remote = remote_refs()
+    base = remote["refs/heads/main"]
+    if git("rev-parse", "HEAD") != base:
+        # A push can fail just after ship commits the metadata.
+        require(git("show", "-s", "--format=%P", "HEAD") == base and git("show", "HEAD:VERSION") == v
+                and set(git("diff", "--name-only", base, "HEAD").splitlines()) <= {"VERSION", "VERSION_CODE"},
+                "Synchronize main with origin/main before shipping")
+    if git("tag", "--list", "v" + v):
+        require(git("rev-parse", f"refs/tags/v{v}^{{commit}}") == git("rev-parse", "HEAD")
+                and not git("status", "--porcelain", "--untracked-files=all"),
+                "Resume from the clean tagged commit")
+        return
+    prepare(v, remote)
+
+
 def main():
+    global github_token
+    github_token = os.environ.pop("GH_TOKEN", None)
+    os.environ.pop("GITHUB_TOKEN", None)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["prepare-release", "release-tag", "release", "publish"])
+    parser.add_argument("command", choices=["prepare-release", "release-preflight", "release-tag", "release", "publish"])
     parser.add_argument("version")
     parser.add_argument("--resume-draft", action="store_true")
+    parser.add_argument("--ship", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     v = args.version
     version(v)
     require(not args.resume_draft or args.command == "publish", "--resume-draft requires publish")
+    require(not args.ship or args.command == "prepare-release", "--ship requires prepare-release")
+    if args.command in ("release-preflight", "release", "publish"):
+        if github_token is None:
+            require(sys.stdin.isatty(), "Use a terminal for the temporary GitHub token")
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            github_token = getpass.getpass("Fine-grained GitHub token (hidden): ")
+        require(github_token.startswith("github_pat_"), "Expected a fine-grained GitHub token")
+    if args.command == "release-preflight":
+        require(repo_api().get("full_name") == REPO, "Unexpected GitHub repository")
+        require(repo_api(f"/actions/workflows/{WORKFLOW}").get("state") == "active", "Release workflow inactive")
+        check_immutability()
+        publication_state("v" + v, resume=False)
+        return
     require(Path(git("rev-parse", "--show-toplevel")) == Path.cwd(), "Run from the checkout root")
-    check_origin()
+    check_origin(ssh_only=args.ship)
+    if args.ship:
+        return ship_prepare(v)
     remote = remote_refs()
     if args.command == "prepare-release":
         return prepare(v, remote)
@@ -385,6 +455,9 @@ def main():
         local, info = evidence(work, info, args.command == "release")
         if args.command == "release":
             release(work, local, info)
+            print(f"{REPO} {tag} (versionCode {info['versionCode']}) at {commit}\n"
+                  f"CI {info['ci_run_url']} attempt {info['ci_run_attempt']}\n"
+                  f"Reproduced unsigned APK SHA-256 {info['unsigned_apk_sha256']}", file=sys.stderr)
         else:
             assets = work / "assets"
             verify_assets(assets, local, info)
@@ -397,3 +470,5 @@ if __name__ == "__main__":
         main()
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError, BadZipFile) as error:
         sys.exit(str(error))
+    finally:
+        github_token = None

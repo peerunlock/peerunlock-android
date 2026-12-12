@@ -29,7 +29,9 @@ The Nix package and checks replay the Nixpkgs Gradle MITM cache, with artifact h
 
 ## Unsigned release qualification
 
-Use the [release preparation command](release/README.md#routine-release) to update `VERSION` and `VERSION_CODE`. Both Gradle variants use these files. Nix uses the same version for the package and release filename. The default package and installer still build the debug variant.
+Use the [ship command](release/README.md#routine-release) to prepare `VERSION` and `VERSION_CODE`. Both Gradle variants use these files. Nix uses the same version for the package and release filename. The default package and installer still build the debug variant.
+
+Ordinary CI runs `nix flake check --no-update-lock-file -L` for pushes and pull requests to main and on manual dispatch. The separate unsigned-release workflow produces the independent release artifact.
 
 When the build dependencies change, regenerate the Gradle cache manifest for both variants and review the result. Run the checks on the reviewed source.
 

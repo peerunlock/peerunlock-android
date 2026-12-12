@@ -51,12 +51,19 @@
               bash coreutils git gh nix gnugrep gawk diffutils unzip openssl jdk
             ] ++ pkgs.lib.optional pkgs.stdenv.isLinux pkgs.util-linux;
             text = ''
+              set +x
               export ANDROID_HOME=${sdkRoot}
               export JAVA_HOME=${jdk.home}
               export LC_ALL=C GIT_NO_REPLACE_OBJECTS=1 GH_PROMPT_DISABLED=1
               export RELEASE_SIGNER=${pkgs.lib.getExe signRelease}
               exec ${pkgs.python3}/bin/python3 -I ${./tools}/release.py ${command} "$@"
             '';
+          };
+          ship = pkgs.writeShellApplication {
+            name = "ship";
+            runtimeInputs = [ pkgs.coreutils pkgs.git ] ++ map releaseCommand
+              [ "prepare-release" "release-preflight" "release-tag" "release" "publish" ];
+            text = builtins.readFile ./tools/ship.sh;
           };
           app = program: { type = "app"; inherit program; };
         in
@@ -69,6 +76,7 @@
           devShells.ci = shell;
           apps = pkgs.lib.genAttrs [ "prepare-release" "release-tag" "release" "publish" ]
             (command: app (pkgs.lib.getExe (releaseCommand command))) // {
+            ship = app (pkgs.lib.getExe ship);
             sign-release = app (pkgs.lib.getExe signRelease);
             install = app (pkgs.lib.getExe install);
             test-device = app (pkgs.lib.getExe testDevice);
