@@ -17,7 +17,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.ui.Alignment
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -34,7 +38,6 @@ internal fun PeerUnlockApp(model: PeerModel) {
     val clock = produceState(System.currentTimeMillis(), lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                model.expireOutcomes()
                 value = System.currentTimeMillis()
                 delay(1000)
             }
@@ -43,7 +46,7 @@ internal fun PeerUnlockApp(model: PeerModel) {
     var revealed by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var revealedKey by remember { mutableStateOf<String?>(null) }
     var root by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val available = !model.loading && !model.working && model.unlock.step == UnlockStep.Idle
+    val available = model.foreground && model.dialog == null && !model.loading && !model.working && model.unlock.step == UnlockStep.Idle
     fun open(dialog: ListDialog) {
         revealed = null
         model.showDialog(dialog)
@@ -68,21 +71,14 @@ internal fun PeerUnlockApp(model: PeerModel) {
             }
         },
     ) { padding ->
-        PullToRefreshBox(isRefreshing = model.pullRefreshing, onRefresh = { model.refreshAll(pulled = true) },
-            modifier = Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
-            val groups = groupServers(model.servers, model::status, model::awaiting)
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 80.dp)) {
+        ServerPullRefresh(available, model::refreshAll,
+            Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
+            val groups = model.servers.map(model::row).groupBy { it.status.section }.toSortedMap()
+            LazyColumn(Modifier.fillMaxSize(), userScrollEnabled = available,
+                contentPadding = PaddingValues(bottom = 80.dp)) {
                 if (model.publicId == null && !model.loading) item {
-                    TextButton(onClick = { open(ListDialog.Identity) }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                    TextButton(onClick = { open(ListDialog.Identity) }, enabled = available, modifier = Modifier.padding(horizontal = 8.dp)) {
                         Text(if (model.identityError) "Identity inaccessible" else "Create enrollment identity")
-                    }
-                }
-                if (model.working && model.entry == null) model.activityLabel?.let { label ->
-                    item {
-                        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Text(label, Modifier.weight(1f))
-                            TextButton(onClick = model::dismiss) { Text("Cancel") }
-                        }
                     }
                 }
                 model.storageError?.let { message ->
@@ -96,32 +92,39 @@ internal fun PeerUnlockApp(model: PeerModel) {
                 if (model.servers.isEmpty() && model.storageError == null && !model.loading) item {
                     Text("Tap Add server to add your first server.", Modifier.padding(16.dp))
                 }
-                groups.values.forEach { servers ->
-                    itemsIndexed(servers, key = { _, server -> server.key }) { index, server ->
+                groups.values.forEach { rows ->
+                    itemsIndexed(rows, key = { _, row -> row.server.key }) { index, row ->
+                        val server = row.server
                         val top = if (index == 0) 18.dp else 0.dp
-                        val bottom = if (index == servers.lastIndex) 18.dp else 0.dp
-                        val awaiting = model.awaiting(server)
-                        val status = model.status(server)
+                        val bottom = if (index == rows.lastIndex) 18.dp else 0.dp
                         Surface(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = if (index == 0) 8.dp else 0.dp),
                             shape = RoundedCornerShape(top, top, bottom, bottom),
                             color = MaterialTheme.colorScheme.surfaceContainer) {
                             Column {
-                                ServerRow(server, status, model.rowTime(server, status), clock, model.checking(server), available,
-                                    refreshOnly = model.working && status == ServerStatus.Unlocked,
-                                    awaiting,
+                                ServerRow(row, clock, available,
                                     revealed?.isAttached == true && revealedKey == server.key,
                                     reveal = { revealed = it; revealedKey = server.key },
                                     onTap = {
                                         revealed = null
-                                        if (model.publicId == null) open(ListDialog.Identity)
-                                        else model.tap(activity, server, awaiting)
+                                        model.tap(activity, server, it)
                                     },
                                     details = { open(ListDialog.Editor(server)) },
-                                    remove = { open(ListDialog.Remove(server)) },
-                                    cancelling = model.cancelling, stopWaiting = model::cancelSubmission)
-                                if (index < servers.lastIndex) HorizontalDivider(Modifier.padding(start = 66.dp))
+                                    remove = { open(ListDialog.Remove(server)) })
+                                if (index < rows.lastIndex) HorizontalDivider(Modifier.padding(start = 66.dp))
                             }
                         }
+                    }
+                }
+            }
+            val sending = model.unlock.step as? UnlockStep.Sending
+            val label = sending?.let { if (model.cancelling) "Stopping…" else "Unlocking ${it.prompt.check.server.name}…" }
+                ?: model.activityLabel
+            if (model.working && label != null && model.entry == null) {
+                Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(), tonalElevation = 4.dp) {
+                    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, Modifier.weight(1f))
+                        if (sending == null) TextButton(onClick = model::dismiss) { Text("Cancel") }
+                        else TextButton(onClick = model::cancelSubmission, enabled = !model.cancelling) { Text("Stop waiting") }
                     }
                 }
             }
@@ -152,4 +155,21 @@ internal fun PeerUnlockApp(model: PeerModel) {
             dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
     }
     UnlockDialog(model)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ServerPullRefresh(enabled: Boolean, refresh: () -> Unit, modifier: Modifier = Modifier,
+                              content: @Composable BoxScope.() -> Unit) {
+    val state = rememberPullToRefreshState()
+    val scope = rememberCoroutineScope()
+    val gesture = if (enabled) Modifier.pullToRefresh(isRefreshing = false, state = state, onRefresh = {
+        refresh()
+        // Material 3 parks a completed gesture at its threshold until explicitly hidden.
+        scope.launch { state.animateToHidden() }
+    }) else Modifier
+    Box(modifier.then(gesture)) {
+        content()
+        if (enabled) PullToRefreshDefaults.Indicator(state, false, Modifier.align(Alignment.TopCenter))
+    }
 }

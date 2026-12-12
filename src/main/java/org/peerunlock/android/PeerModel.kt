@@ -73,11 +73,13 @@ internal class EntryInput(val request: PassphraseEntry) {
 
 internal class PeerModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
     private val identity = IdentityStore(app)
-    private val store = ServerStore(app)
+    private val store = ServerStore(app, legacyPending = saved.get<ArrayList<String>>("pendingTarget"))
     val unlock = UnlockFlow()
-    private val checks = StatusChecks(viewModelScope, elapsedMillis = SystemClock::elapsedRealtime)
+    private val checks = StatusChecks(viewModelScope, ::readStatus, ::failure, SystemClock::elapsedRealtime)
 
-    fun expireOutcomes() = checks.expireOutcomes()
+    private var history by mutableStateOf(emptyMap<String, UnlockHistory>())
+    private var sensitiveServer by mutableStateOf<String?>(null)
+    val working get() = sensitiveServer != null
     var servers by mutableStateOf(emptyList<SavedServer>())
         private set
     var publicId by mutableStateOf<String?>(null)
@@ -90,10 +92,10 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
         private set
     var cancelling by mutableStateOf(false)
         private set
-    private var foreground = false
+    var foreground by mutableStateOf(false)
+        private set
     var dialog by mutableStateOf<ListDialog?>(null)
         private set
-    val pullRefreshing get() = checks.pullRefreshing
     private var network: NetworkConfig? = null
     private var disconnected by mutableStateOf(false)
     private var pollSessions: NetworkSessions? = null
@@ -122,8 +124,6 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
         }
     }
     private var operation: Job? = null
-    var working by mutableStateOf(false)
-        private set
     var entry by mutableStateOf<PassphraseEntry?>(null)
         private set
     var activityLabel by mutableStateOf<String?>(null)
@@ -152,7 +152,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
 
     fun reload(create: Boolean = false) {
         if (loading || working) return
-        interrupt()
+        stopPolling()
         loading = true
         viewModelScope.launch {
             try {
@@ -165,12 +165,14 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
                 identityError = true
             }
             try {
-                servers = withContext(Dispatchers.IO) { store.list() }
                 sensitiveLock.withLock {
+                    val (entries, outcomes) = withContext(Dispatchers.IO) { store.list() to store.history() }
+                    history = outcomes
+                    servers = entries
                     readCredentials()
                     cleanKeys()
                 }
-                restoreInterruptedSubmission()
+                saved.remove<ArrayList<String>>("pendingTarget")
                 storageError = null
             } catch (_: Exception) {
                 servers = emptyList()
@@ -182,27 +184,23 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
         }
     }
 
-    private fun restoreInterruptedSubmission() {
-        val marker = saved.remove<ArrayList<String>>("pendingTarget") ?: return
-        checks.restoreInterruptedSubmission(servers, marker)
-    }
-
     fun save(original: SavedServer?, next: SavedServer, confirmed: Boolean) =
-        changeServers(next.key, clearOutcome = original != null && original.pin != next.pin) { store.save(original, next, confirmed) }
+        changeServers(next.key, clearCredential = original != null && original.pin != next.pin) { store.save(original, next, confirmed) }
 
-    fun remove(server: SavedServer) = changeServers(server.key, clearOutcome = true) { store.remove(server) }
+    fun remove(server: SavedServer) = changeServers(server.key, clearCredential = true) { store.remove(server) }
 
-    private fun changeServers(key: String, clearOutcome: Boolean, change: () -> Unit) {
+    private fun changeServers(key: String, clearCredential: Boolean, change: () -> Unit) {
         if (loading || working || unlock.step != UnlockStep.Idle) return
         loading = true
         dialog = null
-        interrupt()
-        checks.record(key, null)
+        checks.forget(key)
         viewModelScope.launch {
             try {
                 sensitiveLock.withLock {
-                    servers = withContext(Dispatchers.IO) { change(); store.list() }
-                    if (clearOutcome) {
+                    val entries = withContext(Dispatchers.IO) { change(); store.list() }
+                    if (clearCredential) history = history - key
+                    servers = entries
+                    if (clearCredential) {
                         try {
                             withContext(Dispatchers.IO) { diskKeys.remove(key) }
                         } catch (_: Exception) {
@@ -211,7 +209,6 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
                     }
                     readCredentials()
                 }
-                if (clearOutcome) checks.forgetOutcome(key)
                 storageError = null
             } catch (_: Exception) {
                 servers = emptyList()
@@ -227,23 +224,20 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
         if (active == foreground && config == network) return
         foreground = active
         network = config
+        stopPolling()
         interrupt()
         updatePolling()
     }
 
-    private fun interrupt(reportEntryCancellation: Boolean = true) {
-        val entry = unlock.step as? UnlockStep.Prompt
-        if (reportEntryCancellation && entry != null && entry.check.fallback != ManualFallback.Removed) checks.recordOutcome(entry.check.server.key,
-            UnlockResult(ServerStatus.NotSubmitted, "Entry cancelled before submission."))
+    private fun interrupt() {
         unlock.interrupt()
         if (unlock.step is UnlockStep.Sending) cancelling = true else operation?.cancel()
         unlockSessions?.retire()
         unlockSessions = null
-        stopPolling()
     }
 
     private fun stopPolling() {
-        checks.stop(keepExplicit = foreground)
+        checks.stop()
         pollSessions?.retire()
         pollSessions = null
     }
@@ -262,19 +256,16 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
     }
 
     private fun updatePolling() {
+        if (loading) return
         val config = network
-        if (!foreground || config == null || loading || working || storageError != null ||
-            publicId == null || servers.isEmpty() || unlock.step != UnlockStep.Idle) {
-            stopPolling()
-            return
-        }
-        if (pollSessions == null) pollSessions = NetworkSessions(identity, config)
-        checks.start { refreshAll() }
+        val active = foreground && config != null && publicId != null && storageError == null && servers.isNotEmpty()
+        if (active && pollSessions == null) pollSessions = NetworkSessions(identity, checkNotNull(config))
+        if (!active) stopPolling()
+        checks.reconcile(servers, active, sensitiveServer)
     }
 
-    fun refreshAll(pulled: Boolean = false) {
-        if (!foreground || publicId == null) return
-        checks.refreshAll(servers, pulled, ::failure, ::readStatus)
+    fun refreshAll() {
+        if (foreground && !working && !loading && dialog == null) checks.refreshAll()
     }
 
     private suspend fun readStatus(server: SavedServer): ServerStatus {
@@ -282,42 +273,26 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
         return pool.session(server.direct != null).status(server.target()).rowStatus
     }
 
-    fun checking(server: SavedServer) = checks.rowProgress(server.key)
-
-    fun awaiting(server: SavedServer) = reachability(server) == ServerStatus.Awaiting
-
-    fun rowTime(server: SavedServer, status: ServerStatus) = checks.rowTime(server.key, status)
+    fun row(server: SavedServer) = ServerRowState(server, checks[server.key], history[server.key], when {
+        identityError -> ServerStatus.Error("Identity inaccessible")
+        disconnected -> ServerStatus.Error("No active network")
+        else -> null
+    })
 
     fun diagnostics(server: SavedServer): String {
-        val times = checks.times(server.key)
+        val row = row(server)
         val format = DateFormat.getDateTimeInstance()
         fun line(label: String, millis: Long?) = millis?.let { "$label: ${format.format(Date(it))}" }
         return listOfNotNull("Disk unlock previously observed after submission of the saved passphrase.".takeIf { credentialStates?.get(server.key) == true },
-            checks.outcome(server.key)?.detail, "Latest status: ${reachability(server).detail}",
-            line("Last status check", times.check), line("Last unlock attempt", times.attempt),
-            line("Last unlock outcome", times.outcome.takeUnless { checks.outcome(server.key)?.status == ServerStatus.Unlocked }),
-            line("Last successful unlock", times.success)).joinToString("\n")
+            row.history?.result?.detail, "Latest status: ${row.status.detail}",
+            line("Last status check", row.checkedAt), line("Last unlock outcome", row.history?.at)).joinToString("\n")
     }
 
-    fun status(server: SavedServer): ServerStatus {
-        val sending = unlock.step as? UnlockStep.Sending
-        if (sending?.prompt?.check?.server == server) return ServerStatus.Unlocking
-        return checks.displayedStatus(server.key, reachability(server))
-    }
-
-    private fun reachability(server: SavedServer): ServerStatus = when {
-        identityError -> ServerStatus.Error("Identity inaccessible")
-        publicId == null -> ServerStatus.Unchecked
-        disconnected -> ServerStatus.Error("No active network")
-        else -> checks[server.key]
-    }
-
-    fun tap(activity: MainActivity, server: SavedServer, awaiting: Boolean) {
-        if (server !in servers || dialog != null || !foreground || loading) return
-        if (working && status(server) != ServerStatus.Unlocked) return
-        checks.tap(server.key, awaiting, ::failure,
-            read = { readStatus(server) },
-            unlock = { runSensitive(activity, server) { unlockServer(activity, server) } })
+    fun tap(activity: MainActivity, server: SavedServer, intent: AwaitingPresentation?) {
+        if (!foreground || working || loading || dialog != null || !activity.ready()) return
+        checks.tap(server, intent) {
+            runSensitive(activity, server) { unlockServer(activity, server) }
+        }
     }
 
     // Called on the main thread for the original window and for a recreated Activity
@@ -330,8 +305,8 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
 
     private fun runSensitive(activity: MainActivity, server: SavedServer, block: suspend () -> Unit) {
         if (working || loading || !activity.ready() || !sensitiveLock.tryLock()) return
-        working = true
-        stopPolling()
+        sensitiveServer = server.key
+        checks[server.key]?.suspendPolling()
         // A submitted native call owns settlement even when the ViewModel is cleared.
         val owner = CoroutineScope(Dispatchers.Main.immediate).launch(start = CoroutineStart.LAZY) {
             try {
@@ -355,7 +330,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
                 withContext(NonCancellable) {
                     try { readCredentials() } finally {
                         sensitiveLock.unlock()
-                        working = false
+                        sensitiveServer = null
                         operation = null
                         updatePolling()
                     }
@@ -451,7 +426,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
                     val status = session.status(check.target)
                     currentCoroutineContext().ensureActive()
                     check(unlock.step === check)
-                    checks.recordCheckedStatus(check, status.rowStatus)
+                    checks[server.key]?.publish(status.rowStatus, System.currentTimeMillis())
                     unlock.checked(check, status)
                     prompt = unlock.step as? UnlockStep.Prompt ?: return@withTimeout
                     val enrolled = try {
@@ -492,7 +467,9 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
                 input?.clear()
                 decrypted?.fill(0)
                 if (unlock.step !is UnlockStep.Prompt) {
-                    if (error !is ClientException.Cancelled) checks.recordCheckedStatus(check, failure(error))
+                    if (unlock.step === check && error !is ClientException.Cancelled) {
+                        checks[server.key]?.publish(failure(error), System.currentTimeMillis())
+                    }
                     return null
                 }
                 val fallback = preparationFailure(server, error, openingSaved)
@@ -503,14 +480,11 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
 
             if (unlock.step !is UnlockStep.Prompt) return null
             currentCoroutineContext().ensureActive()
-            if (!activity.ready() || (credentialUsed && !activity.hasWindowFocus()) ||
-                SystemClock.elapsedRealtime() >= expiresAt || !activity.matches(config)) {
-                checks.recordOutcome(server.key, UnlockResult(ServerStatus.NotSubmitted,
-                    "Authorization expired or the activity or network changed before submission."))
-                return null
-            }
+            fun authorized() = activity.ready() && (!credentialUsed || activity.hasWindowFocus()) &&
+                SystemClock.elapsedRealtime() < expiresAt && activity.matches(config)
+            if (!authorized()) return null
             val bytes = decrypted ?: input?.bytes ?: return null
-            return submitChecked(activity, session, prompt, bytes, credentialUsed)
+            return submitChecked(activity, session, prompt, bytes, credentialUsed, ::authorized)
         } finally {
             // A failed or interrupted fresh Status may never open the fallback entry.
             if (input == null) check.fallback?.storageIssue?.let { dialog = ListDialog.Notice(server.name, it) }
@@ -542,21 +516,45 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
     }
 
     private suspend fun submitChecked(activity: MainActivity, session: ClientSession, prompt: UnlockStep.Prompt,
-                                      bytes: ByteArray, credentialUsed: Boolean): ManualFallback? {
+                                      bytes: ByteArray, credentialUsed: Boolean, authorized: () -> Boolean): ManualFallback? {
         val server = prompt.check.server
         val sending = unlock.take(prompt) ?: return null
         activityLabel = null
-        checks.recordAttempt(server.key)
-        saved["pendingTarget"] = arrayListOf(server.key, server.pin)
-        val result = sending.deliver(session, bytes)
-        checks.recordOutcome(server.key, result)
-        saved.remove<ArrayList<String>>("pendingTarget")
-        val retry = if (credentialUsed) applyOutcome(server, result.native) else null
-        if (retry == ManualFallback.Removed) checks.credentialRemovedAfterRejection(server.key)
-        val fallback = retry.takeIf { !cancelling && activity.ready() }
-        unlock.finish(sending)
-        cancelling = false
-        return fallback
+        try {
+            // Commit uncertainty before crossing the JNI submission boundary. Even a
+            // cold start with no Activity bundle must not resurrect a previous success.
+            val uncertain = UnlockHistory(UnlockResult.Unconfirmed, System.currentTimeMillis())
+            val previous = history[server.key]
+            try {
+                withContext(Dispatchers.IO) { store.setHistory(server, uncertain) }
+            } catch (_: Exception) {
+                dialog = ListDialog.Notice(server.name, "Could not record the attempt. The passphrase was not submitted.")
+                return null
+            }
+            if (cancelling || !authorized()) {
+                try {
+                    withContext(Dispatchers.IO) { store.setHistory(server, previous) }
+                } catch (_: Exception) {
+                    history = history + (server.key to uncertain)
+                    dialog = ListDialog.Notice(server.name, "The passphrase was not submitted. Could not restore the previous outcome.")
+                }
+                return null
+            }
+            val result = sending.deliver(session, bytes)
+            val last = UnlockHistory(result, System.currentTimeMillis())
+            try {
+                withContext(Dispatchers.IO) { store.setHistory(server, last) }
+                history = history + (server.key to last)
+            } catch (_: Exception) {
+                history = history + (server.key to uncertain)
+                dialog = ListDialog.Notice(server.name, "Could not save the unlock result. " + result.detail)
+            }
+            val retry = if (credentialUsed) applyOutcome(server, result.native) else null
+            return retry.takeIf { !cancelling && activity.ready() }
+        } finally {
+            unlock.finish(sending)
+            cancelling = false
+        }
     }
 
     private suspend fun applyOutcome(server: SavedServer, outcome: UnlockOutcome?): ManualFallback? {
@@ -590,11 +588,12 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
 
     fun dismiss() {
         if (unlock.step is UnlockStep.Sending) return
-        interrupt(reportEntryCancellation = false)
-        updatePolling()
+        interrupt()
     }
 
     override fun onCleared() {
+        foreground = false
+        stopPolling()
         interrupt()
         val pending = operation
         if (pending == null) store.close() else pending.invokeOnCompletion { store.close() }

@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
     private val manager by lazy { getSystemService(ConnectivityManager::class.java) }
     private var callback: ConnectivityManager.NetworkCallback? = null
 
+    private var currentNetwork: Network? = null
     private var resumed = false
     private var top = false
     private val interactive = MutableStateFlow(false)
@@ -145,27 +146,38 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         resumed = true
         interactive.value = ready() && hasWindowFocus()
-        if (callback != null) return
-        model.environment(true, null, disconnected = manager.activeNetwork == null)
-        val observer = object : ConnectivityManager.NetworkCallback() {
-            private var current: Network? = null
+        observeNetwork()
+    }
 
+    private fun observeNetwork() {
+        if (!getSystemService(PowerManager::class.java).isInteractive) return
+        if (callback == null) registerNetworkObserver()
+        if (!model.foreground) {
+            val network = manager.activeNetwork
+            val config = network?.let { manager.getLinkProperties(it) }?.let { NetworkConfig(network, it) }
+            currentNetwork = network
+            model.environment(true, config, disconnected = network == null)
+        }
+    }
+
+    private fun registerNetworkObserver() {
+        val observer = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                if (callback !== this || current == network) return
-                current = network
-                model.environment(true, null)
+                if (callback !== this || currentNetwork == network) return
+                currentNetwork = network
+                if (model.foreground) model.environment(true, null)
             }
 
             override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
-                if (callback === this && current == network) {
+                if (callback === this && currentNetwork == network && model.foreground) {
                     model.environment(true, NetworkConfig(network, properties))
                 }
             }
 
             override fun onLost(network: Network) {
-                if (callback !== this || current != network) return
-                current = null
-                model.environment(true, null, disconnected = true)
+                if (callback !== this || currentNetwork != network) return
+                currentNetwork = null
+                if (model.foreground) model.environment(true, null, disconnected = true)
             }
         }
         callback = observer
@@ -182,6 +194,7 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         interactive.value = hasFocus && ready()
+        if (hasFocus && resumed && !model.foreground) observeNetwork()
     }
 
     override fun onUserLeaveHint() {
@@ -199,7 +212,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         resumed = false
         interactive.value = false
-        if (promptOwner == null) detach()
+        if (promptOwner == null) model.environment(false, null)
         super.onPause()
     }
 

@@ -12,17 +12,33 @@ import uniffi.peerunlock_mobile.RequestStatus
 import uniffi.peerunlock_mobile.Server
 import uniffi.peerunlock_mobile.UnlockOutcome
 
-internal data class UnlockResult(val status: ServerStatus, val detail: String, val native: UnlockOutcome? = null)
+internal sealed class UnlockResult(val label: String, val detail: String, val code: String) {
+    class Reported(val outcome: UnlockOutcome) : UnlockResult(when (outcome) {
+        UnlockOutcome.OBSERVED_UNLOCKED -> "Successful"
+        UnlockOutcome.NEW_REQUEST -> "Still locked"
+        UnlockOutcome.UNKNOWN, UnlockOutcome.DELIVERY_UNCONFIRMED -> "Unconfirmed"
+        UnlockOutcome.NO_PENDING -> "No pending unlock"
+        UnlockOutcome.STALE -> "Request changed"
+        UnlockOutcome.BUSY -> "Another attempt in progress"
+        UnlockOutcome.UNAVAILABLE -> "Unlock unavailable"
+        UnlockOutcome.UNSUPPORTED_PASSPHRASE -> "Unsupported passphrase"
+    }, outcome.label, outcome.name)
 
-internal val UnlockOutcome.result get() = UnlockResult(when (this) {
-    UnlockOutcome.OBSERVED_UNLOCKED -> ServerStatus.Unlocked
-    UnlockOutcome.NEW_REQUEST -> ServerStatus.StillLocked
-    UnlockOutcome.UNKNOWN, UnlockOutcome.DELIVERY_UNCONFIRMED -> ServerStatus.Unconfirmed
-    UnlockOutcome.NO_PENDING -> ServerStatus.NoRequest
-    UnlockOutcome.STALE -> ServerStatus.RequestChanged
-    UnlockOutcome.BUSY -> ServerStatus.Busy
-    UnlockOutcome.UNAVAILABLE, UnlockOutcome.UNSUPPORTED_PASSPHRASE -> ServerStatus.UnlockUnavailable
-}, label, this)
+    class NotSubmitted(reason: String) : UnlockResult("Not submitted", "Passphrase was not submitted. $reason.", "NOT_SUBMITTED/$reason")
+    data object Unconfirmed : UnlockResult("Unconfirmed", UNCONFIRMED, "UNCONFIRMED")
+
+    val native get() = (this as? Reported)?.outcome
+
+    companion object {
+        fun decode(code: String): UnlockResult = when {
+            code == "UNCONFIRMED" -> Unconfirmed
+            code.startsWith("NOT_SUBMITTED/") -> NotSubmitted(code.substringAfter('/'))
+            else -> Reported(UnlockOutcome.valueOf(code))
+        }
+    }
+}
+
+internal data class UnlockHistory(val result: UnlockResult, val at: Long)
 
 internal const val UNCONFIRMED =
     "Delivery unconfirmed. The server may have unlocked. Check it independently before another attempt."
@@ -93,12 +109,12 @@ internal sealed interface UnlockStep {
         }
 
         private suspend fun nativeResult(session: ClientSessionInterface, bytes: ByteArray): UnlockResult = try {
-            session.unlock(prompt.check.target, prompt.request, bytes).result
+            UnlockResult.Reported(session.unlock(prompt.check.target, prompt.request, bytes))
         } catch (e: ClientException) {
             // The library raises typed exceptions only before submission.
-            UnlockResult(ServerStatus.NotSubmitted, "Passphrase was not submitted. ${connectionFailure(e)}.")
+            UnlockResult.NotSubmitted(connectionFailure(e))
         } catch (_: Exception) {
-            UnlockResult(ServerStatus.Unconfirmed, UNCONFIRMED)
+            UnlockResult.Unconfirmed
         }
     }
 }

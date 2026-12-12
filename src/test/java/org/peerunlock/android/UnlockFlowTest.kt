@@ -128,7 +128,7 @@ class UnlockFlowTest {
             assertSame(bytes, input)
             UnlockOutcome.NEW_REQUEST
         }
-        assertEquals(ServerStatus.StillLocked, sending.deliver(session, bytes).status)
+        assertEquals(UnlockOutcome.NEW_REQUEST, sending.deliver(session, bytes).native)
         assertTrue(flow.finish(sending))
         assertFalse(flow.finish(sending))
         assertSame(UnlockStep.Idle, flow.step)
@@ -137,18 +137,22 @@ class UnlockFlowTest {
     }
 
     @Test fun retiredPollAndExplicitRefreshCannotInterruptPendingSubmission() = runBlocking {
-        val checks = StatusChecks(this)
-        checks.start {}
         val late = CompletableDeferred<Unit>()
-        val poll = checks.refresh(server.key, ::statusFailure, explicit = false) {
-            withContext(NonCancellable) { late.await() }
-            ServerStatus.NotAwaiting
-        }!!
+        val resumed = CompletableDeferred<ServerStatus>()
+        var reads = 0
+        var elapsed = 0L
+        val checks = StatusChecks(this, read = {
+            if (++reads == 1) {
+                withContext(NonCancellable) { late.await() }
+                ServerStatus.NotAwaiting
+            } else resumed.await()
+        }, failure = ::statusFailure, elapsed = { elapsed })
+        checks.reconcile(listOf(server), true, null)
         yield()
         val flow = UnlockFlow()
         val fresh = flow.begin(server)!!
-        checks.stop()
-        checks.record(server.key, ServerStatus.Awaiting)
+        checks.reconcile(listOf(server), true, server.key)
+        checks[server.key]!!.publish(ServerStatus.Awaiting, 0)
         flow.checked(fresh, RequestStatus.Awaiting(ByteArray(16)))
         val prompt = flow.step as UnlockStep.Prompt
         val sending = flow.take(prompt)!!
@@ -164,17 +168,34 @@ class UnlockFlowTest {
             }, owned)
         }
         assertArrayEquals(ByteArray(1), owned)
-        checks.refreshAll(listOf(server), true, ::statusFailure) { error("Poll during unlock") }
-        assertNull(checks.refresh(server.key, ::statusFailure) { error("Poll during unlock") })
+        checks.refreshAll()
+        checks.refresh(server.key)
         late.complete(Unit)
-        poll.join()
-        assertSame(ServerStatus.Awaiting, checks[server.key])
+        yield()
+        assertSame(ServerStatus.Awaiting, checks[server.key]?.latest?.status)
         assertTrue(transaction.isActive)
         assertNull(flow.take(prompt))
         reply.complete(UnlockOutcome.OBSERVED_UNLOCKED)
-        assertSame(ServerStatus.Unlocked, transaction.await().status)
+        assertEquals(UnlockOutcome.OBSERVED_UNLOCKED, transaction.await().native)
         assertTrue(flow.finish(sending))
         assertEquals(1, sends)
+        checks.reconcile(listOf(server), true, null)
+        yield()
+        val row = checks[server.key]!!
+        elapsed = 5_000
+        assertEquals(CheckedStatus(ServerStatus.Awaiting, 0), row.latest)
+        assertNull(row.awaitingPeriod)
+        assertEquals(2, reads)
+        resumed.complete(ServerStatus.Awaiting)
+        yield()
+        val intent = AwaitingPresentation(row.awaitingPeriod!!, elapsed)
+        elapsed += 249
+        checks.tap(server, intent) { fail("Rearmed too early after successful delivery") }
+        elapsed++
+        var eligible = false
+        checks.tap(server, intent) { eligible = true }
+        assertTrue(eligible)
+        checks.stop()
     }
 
     @Test fun cancellationKeepsTheNativePhaseUntilItsResultArrives() = runBlocking {
@@ -213,14 +234,18 @@ class UnlockFlowTest {
         assertNull(flow.take(prompt))
         val restored = UnlockFlow()
         assertNull(restored.take(prompt))
-        runBlocking {
-            val checks = StatusChecks(this)
-            val marker = listOf(server.key, server.pin)
-            checks.restoreInterruptedSubmission(listOf(server.copy(pin = "ab".repeat(32))), marker)
-            assertNull(checks.outcome(server.key))
-            checks.restoreInterruptedSubmission(listOf(server), marker)
-            assertEquals(UNCONFIRMED, checks.outcome(server.key)?.detail)
+    }
+
+    @Test fun persistedCodesRoundTripEveryNativeAndExceptionalOutcome() {
+        for (native in UnlockOutcome.entries) {
+            val result = UnlockResult.decode(UnlockResult.Reported(native).code)
+            assertEquals(native, result.native)
+            assertEquals(native.label, result.detail)
+            assertEquals(native == UnlockOutcome.OBSERVED_UNLOCKED, result.label == "Successful")
         }
+        assertSame(UnlockResult.Unconfirmed, UnlockResult.decode(UnlockResult.Unconfirmed.code))
+        val rejected = UnlockResult.NotSubmitted("Client authorization failed")
+        assertEquals(rejected.detail, UnlockResult.decode(rejected.code).detail)
     }
 
     @Test fun preSubmissionRejectionsAreDistinctFromUnconfirmedDelivery() = runBlocking {
@@ -231,7 +256,7 @@ class UnlockFlowTest {
             ClientException.Unauthorized("private"), ClientException.Unreachable("private"))
         val messages = failures.map { failure ->
             sending.deliver(fixture { _, _, _ -> throw failure }, byteArrayOf(1)).also {
-                assertEquals(ServerStatus.NotSubmitted, it.status)
+                assertTrue(it is UnlockResult.NotSubmitted)
             }.detail
         }
         assertEquals(failures.size, messages.distinct().size)

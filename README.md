@@ -43,15 +43,15 @@ For optional updates, add the official PeerUnlock Android repository to Obtainiu
 
 1. Open **Identity**, tap **Create identity**, then **Copy public ID**. On the server, add that public ID to the PeerUnlock daemon’s client allowlist and deploy the updated boot configuration. The private identity stays on the phone. [Server setup](https://github.com/peerunlock/peerunlock/blob/main/docs/guides/NIXOS.md)
 2. Tap **Add server**. Enter a name and the server’s public ID after verifying it at the server console. Leave the direct address blank for discovery and relay support, or enter a numeric IP address and port under **Advanced settings** for a direct-only connection.
-3. Tap a server marked **Awaiting unlock**. The app checks server status on launch, when you return to the app and periodically while it’s active. You can also pull down to refresh. Before asking for the disk passphrase, the app checks the pinned server’s status again. Enter the passphrase and tap **Unlock** to submit once for that request.
+3. When a server shows **Awaiting unlock** and the unlock arrow appears, tap its row. The app checks server status on launch, when you return to the app and periodically while it’s active. You can also pull down to refresh. Before asking for the disk passphrase, the app checks the pinned server’s status again. Enter the passphrase and tap **Unlock** to submit once for that request.
 
 On devices with eligible hardware and an enrolled strong biometric, choose **Unlock and save** or enable **Biometric unlocking** in a server’s **Details**. Tap a server marked **Awaiting unlock** to check for a fresh request and authorize one unlock with its saved passphrase. Tapping an unreachable or unchecked server refreshes its status. Each save and each biometric unlock requires authentication. You can always enter the disk passphrase manually. **Verified** means a disk unlock was observed after submission. A new request after submission removes the saved credential and offers manual entry.
 
 Replacing a saved passphrase discards the previous one, even if replacement is interrupted. Saved passphrases cannot be revealed or exported. Losing the key or invalidating it through a biometric enrollment or lock-screen change requires manual entry.
 
-If the first check takes longer than five seconds, the row shows **Unreachable** while the check continues. A later response updates the row. Open **Details** to see whether the check is still pending or why it failed.
+Each row shows its latest completed status check and the age of that check. Tap a row without an unlock arrow to check it again, or pull down to check all servers. Manual checks show progress for up to five seconds. A later response still updates the row.
 
-The server row shows the unlock outcome. If delivery or the result is uncertain, check the server independently before trying again. A disk unlock confirms that the volume opened. Verify separately that the server finished booting.
+The third line shows the latest unlock outcome and its age. It survives an app restart. If delivery or the result is uncertain, check the server independently before trying again. A disk unlock confirms that the volume opened. Verify separately that the server finished booting.
 
 **Uninstalling PeerUnlock or clearing its app data removes the phone’s client identity and saved servers.** If you lose the identity, remove its public ID from each server’s allowlist. Create a new identity, enroll it on each server and add the servers to the app again.
 

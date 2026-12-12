@@ -34,18 +34,49 @@ private fun validSocket(value: String): Boolean {
     }
 }
 
-internal class ServerStore(context: Context, name: String = "servers.db") :
-    SQLiteOpenHelper(context, File(context.noBackupFilesDir, name).path, null, 2, {
+internal class ServerStore(context: Context, name: String = "servers.db",
+                           private val legacyPending: List<String>? = null) :
+    SQLiteOpenHelper(context, File(context.noBackupFilesDir, name).path, null, 3, {
         throw android.database.sqlite.SQLiteDatabaseCorruptException("Unreadable server database")
     }), CredentialRecords {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE servers (id TEXT PRIMARY KEY, name TEXT NOT NULL, pin TEXT NOT NULL, direct TEXT)")
         createCredentials(db)
+        addHistory(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
-        check(old == 1 && new == 2)
-        createCredentials(db)
+        check(old in 1..2 && new == 3)
+        if (old == 1) createCredentials(db)
+        addHistory(db)
+        // Import the old Activity marker only into its original enrollment, in the
+        // migration transaction. A stale saved bundle cannot overwrite a later outcome.
+        if (legacyPending?.size == 2) {
+            db.execSQL("UPDATE servers SET outcome=?, outcome_at=? WHERE id=? AND pin=?",
+                arrayOf<Any>(UnlockResult.Unconfirmed.code, System.currentTimeMillis(), legacyPending[0], legacyPending[1]))
+        }
+    }
+
+    private fun addHistory(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE servers ADD COLUMN outcome TEXT")
+        db.execSQL("ALTER TABLE servers ADD COLUMN outcome_at INTEGER")
+    }
+
+    fun history(): Map<String, UnlockHistory> = readableDatabase.rawQuery(
+        "SELECT id,outcome,outcome_at FROM servers WHERE outcome IS NOT NULL", null
+    ).use { rows ->
+        buildMap {
+            while (rows.moveToNext()) put(rows.getString(0),
+                UnlockHistory(UnlockResult.decode(rows.getString(1)), rows.getLong(2)))
+        }
+    }
+
+    fun setHistory(server: SavedServer, history: UnlockHistory?) {
+        val values = ContentValues().apply {
+            put("outcome", history?.result?.code)
+            put("outcome_at", history?.at)
+        }
+        check(writableDatabase.update("servers", values, "id=? AND pin=?", arrayOf(server.key, server.pin)) == 1)
     }
 
     private fun createCredentials(db: SQLiteDatabase) {
@@ -119,6 +150,10 @@ internal class ServerStore(context: Context, name: String = "servers.db") :
             writableDatabase.insertOrThrow("servers", null, values)
         } else {
             require(next.key == original.key && (next.pin == original.pin || confirmedPinChange))
+            if (next.pin != original.pin) {
+                values.putNull("outcome")
+                values.putNull("outcome_at")
+            }
             check(writableDatabase.update("servers", values, "id=? AND pin=?",
                 arrayOf(original.key, original.pin)) == 1) { "Server pin changed during edit" }
         }
