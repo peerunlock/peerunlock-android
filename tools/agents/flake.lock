@@ -93,11 +93,11 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1796754963,
-        "narHash": "sha256-0Y8xBe6zNXuvpMCpraWNIr5xOhI77k2SixAoZbL63zE=",
+        "lastModified": 1796994331,
+        "narHash": "sha256-DtE+BBZgyU+oLD2ThTiYFsyIrnpMOUYSavVCkZzrrf4=",
         "owner": "andersonjoseph",
         "repo": "jailed-agents",
-        "rev": "ec574ea42dd347ced55b1097329a63ebe53223e2",
+        "rev": "42acb761facf55a06c5b26f82cc8288dd9b52c2a",
         "type": "github"
       },
       "original": {
@@ -114,11 +114,11 @@
         "systems": "systems_2"
       },
       "locked": {
-        "lastModified": 1796814412,
-        "narHash": "sha256-D8X7zelYHZVTN+2l/RFe+eOHBYYSGM8Ck//7vs7HU+Q=",
+        "lastModified": 1797070823,
+        "narHash": "sha256-/B+y7dI1eHfbuZ7MEiYqpQCgeBhGR4QiaCD9+ceXsrM=",
         "owner": "numtide",
         "repo": "llm-agents.nix",
-        "rev": "c75f5c2152a177b8cc227a3e57c1b91801c6e059",
+        "rev": "58a16a31ac76f5b75393c8351f836236ea570650",
         "type": "github"
       },
       "original": {
