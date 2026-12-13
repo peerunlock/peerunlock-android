@@ -316,7 +316,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
         tracePoll(server, "calling native status")
         val target = server.target()
         progress.beginStatus()
-        return endpoint.status(target).rowStatus
+        return pool.status(endpoint, target).rowStatus
     }
 
     // Opt-in qualification trace. The list position is local to the current enrollment list.
@@ -469,7 +469,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
                 withTimeout(ENTRY_TIMEOUT) {
                     progress = OperationProgress(server.name, "Checking for an unlock request…")
                     session = transaction.session(server.direct != null)
-                    val status = session.status(check.target)
+                    val status = transaction.status(session, check.target)
                     currentCoroutineContext().ensureActive()
                     check(unlock.step === check)
                     checks[server.key]?.publish(status.rowStatus, System.currentTimeMillis())
@@ -528,7 +528,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
             if (unlock.step !is UnlockStep.Prompt) return null
             currentCoroutineContext().ensureActive()
             fun authorized() = activity.ready() && (!credentialUsed || activity.hasWindowFocus()) &&
-                SystemClock.elapsedRealtime() < expiresAt && activity.matches(config)
+                activity.matches(config) && SystemClock.elapsedRealtime() < expiresAt
             if (!authorized()) return null
             val bytes = decrypted ?: input?.bytes ?: return null
             return submitChecked(activity, session, prompt, bytes, credentialUsed, ::authorized)
@@ -578,6 +578,7 @@ internal class PeerModel(app: Application, private val saved: SavedStateHandle) 
                 return null
             }
             if (cancelling || !authorized()) {
+                bytes.fill(0)
                 try {
                     withContext(Dispatchers.IO) { store.setHistory(server, previous) }
                 } catch (_: Exception) {

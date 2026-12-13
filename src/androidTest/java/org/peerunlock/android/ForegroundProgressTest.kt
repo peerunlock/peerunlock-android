@@ -44,6 +44,8 @@ class ForegroundProgressTest : EmptyInstallationActivityTest() {
     private val allowSubmission = CompletableDeferred<Unit>()
     private val reply = CompletableDeferred<UnlockOutcome>()
     private var submissions = 0
+    private var authorizationValid = true
+    private val manualBytes = byteArrayOf(1)
 
     // Supply a gated status and a handle-free UniFFI session inside the real sensitive
     // job. Keep these entry points private in production. The fake never contacts a peer.
@@ -71,7 +73,7 @@ class ForegroundProgressTest : EmptyInstallationActivityTest() {
                     checkNotNull(input.bytes)
                 }
                 allowSubmission.await()
-                val authorized = { model.progress == null && activity.hasWindowFocus() && activity.ready() }
+                val authorized = { authorizationValid && model.progress == null && activity.hasWindowFocus() && activity.ready() }
                 suspendCoroutineUninterceptedOrReturn<ManualFallback?> { continuation ->
                     method("submitChecked").invoke(model, activity, session, prompt,
                         bytes, savedCredential, authorized, continuation)
@@ -147,7 +149,7 @@ class ForegroundProgressTest : EmptyInstallationActivityTest() {
             val request = checkNotNull(activity.model.entry)
             activity.model.cancelProgress(checking)
             assertSame(request, activity.model.entry)
-            activity.model.enter(activity, request, byteArrayOf(1), save = false)
+            activity.model.enter(activity, request, manualBytes, save = false)
             true
         }
         host.await("authorization handoff") { it.model.working && it.dialogWindows().isEmpty() && it.hasWindowFocus() }
@@ -174,6 +176,25 @@ class ForegroundProgressTest : EmptyInstallationActivityTest() {
         assertNull(db.history()[server.key])
     }
 
+    @Test fun expiredAuthorizationDuringMarkerWriteWipesInputWithoutDelivering() = withServer { host, db ->
+        openEntryAndReturnFocus(host)
+        db.writableDatabase.beginTransaction()
+        try {
+            allowSubmission.complete(Unit)
+            host.await("pending marker write") { it.model.unlock.step is UnlockStep.Sending }
+            host.onActivity {
+                assertArrayEquals(byteArrayOf(1), manualBytes)
+                authorizationValid = false
+            }
+        } finally {
+            db.writableDatabase.endTransaction()
+        }
+        host.await("invalidated authorization") { !it.model.working }
+        assertArrayEquals(ByteArray(1), manualBytes)
+        assertEquals(0, submissions)
+        assertNull(db.history()[server.key])
+    }
+
     @Test fun backCancelsVerificationAndOnlyNativeSettlementReleasesSubmission() = withServer { host, db ->
         host.onActivity(::start)
         val verification = host.progressDialog(checking.message, "Cancel")
@@ -189,6 +210,7 @@ class ForegroundProgressTest : EmptyInstallationActivityTest() {
         openEntryAndReturnFocus(host)
         allowSubmission.complete(Unit)
         val waiting = host.progressDialog("Waiting for the unlock result…", "Stop waiting")
+        assertArrayEquals(ByteArray(1), manualBytes)
         host.onActivity { activity ->
             val model = activity.model
             val list = (activity.window.decorView as ViewGroup).nodes().toList()

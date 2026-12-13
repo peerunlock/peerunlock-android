@@ -80,7 +80,7 @@ For an update, check out upstream `main` in a temporary directory and record its
 
 ## Native library
 
-To adopt a compatible PeerUnlock release, change the `mobileArchive` dependency version in `build.gradle.kts`. Run `nix run .#update-deps` and review the manifest diff. Check that the archive entry uses the versioned GitHub release URL. Compare its captured SHA-256 (base64 after `sha256-`) with the checksum for the same Android archive in the release's `SHA256SUMS` (hex). Run `nix build` and `nix flake check`. Gradle's `unpackMobile` task supplies the Kotlin bindings, JNI libraries and license notices used in the APK.
+To adopt a compatible PeerUnlock release, verify the published Android archive against the tagged release’s `SHA256SUMS` and check its `build.json` revision. Update the `mobileArchive` version and `mobileSha256` in `build.gradle.kts` together. Run `gradle clean unpackMobile` to remove any read-only outputs from the previous archive and verify the new input before extraction. Run `nix run .#update-deps` and review the manifest diff. Check that the archive entry uses the versioned GitHub release URL. Compare its captured SHA-256 (base64 after `sha256-`) with the checksum for the same Android archive in the release's `SHA256SUMS` (hex). Run `nix build` and `nix flake check`. Gradle's `unpackMobile` task supplies the Kotlin bindings, JNI libraries and license notices used in the APK.
 
 ## Development signing
 
@@ -94,7 +94,9 @@ Android rejects updates signed with a different certificate. If that happens, le
 
 **Never run Gradle connected-device tasks such as `connectedDebugAndroidTest` or `connectedAndroidTest` on an enrolled device.** They can uninstall PeerUnlock and erase its enrolled identity and saved servers.
 
-Run `nix run .#test-device` for the full suite. If multiple devices are connected, set `ANDROID_SERIAL` to the target serial. To run one class, pass its fully qualified name.
+Run `nix run .#test-device` for the full suite. Keep the phone unlocked with the display on and the test window unobstructed throughout the run. The gesture tests need continuing Compose frames to observe the pull indicator hiding, the row action changing and the progress ring resetting.
+
+If multiple devices are connected, set `ANDROID_SERIAL` to the target serial. To run one class, pass its fully qualified name.
 
 ```sh
 ANDROID_SERIAL=DEVICE_SERIAL nix run .#test-device -- org.peerunlock.android.StatusCancellationTest

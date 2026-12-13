@@ -1,6 +1,7 @@
 package org.peerunlock.android
 
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import androidx.compose.runtime.getValue
@@ -71,6 +72,7 @@ internal fun connectionFailure(e: Exception): String = when (e) {
     is ClientException.InvalidPin -> "Invalid server ID"
     is ClientException.InvalidAddress -> "Invalid direct address"
     is ClientException.Cancelled -> "Cancelled"
+    is ClientException.ShutdownFailed -> "Network session cleanup failed"
     is ClientException.TimedOut -> "Connection timed out"
     is ClientException.Unreachable -> "Server unreachable"
     else -> "Connection failed"
@@ -99,9 +101,10 @@ internal sealed interface UnlockStep {
     class Prompt(val check: Checking, val request: ByteArray) : UnlockStep
     class Sending(val prompt: Prompt) : UnlockStep {
         suspend fun deliver(session: ClientSessionInterface, bytes: ByteArray): UnlockResult = coroutineScope {
-            // The pinned binding copies into its RustBuffer synchronously before suspending.
+            // Enter on Main without queuing after authorization. The pinned binding copies
+            // into its RustBuffer before suspension. Only resumptions move to IO.
             val delivery = try {
-                async(start = CoroutineStart.UNDISPATCHED) { nativeResult(session, bytes) }
+                async(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) { nativeResult(session, bytes) }
             } finally {
                 bytes.fill(0)
             }
@@ -110,6 +113,9 @@ internal sealed interface UnlockStep {
 
         private suspend fun nativeResult(session: ClientSessionInterface, bytes: ByteArray): UnlockResult = try {
             UnlockResult.Reported(session.unlock(prompt.check.target, prompt.request, bytes))
+        } catch (_: ClientException.ShutdownFailed) {
+            // Only shutdown declares this failure. It would prove nothing about delivery.
+            UnlockResult.Unconfirmed
         } catch (e: ClientException) {
             // The library raises typed exceptions only before submission.
             UnlockResult.NotSubmitted(connectionFailure(e))

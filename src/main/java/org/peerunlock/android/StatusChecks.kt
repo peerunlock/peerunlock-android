@@ -23,7 +23,7 @@ import uniffi.peerunlock_mobile.UnlockOutcome
 
 private const val POLL_INTERVAL = 30_000L
 private const val MANUAL_DEBOUNCE = 2_000L
-// PeerUnlock v0.1.2 query(): sequential upper allowances, only after endpoint acquisition.
+// PeerUnlock v0.1.3 query(): sequential upper allowances, only after endpoint acquisition.
 private const val CONNECT_MS = 20_000L
 private const val REQUEST_MS = 5_000L
 

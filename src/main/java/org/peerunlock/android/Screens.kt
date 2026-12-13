@@ -78,6 +78,10 @@ internal fun PeerUnlockApp(model: PeerModel) {
             val groups = model.servers.map(model::row).groupBy { it.status.section }.toSortedMap()
             LazyColumn(Modifier.fillMaxSize(), userScrollEnabled = available,
                 contentPadding = PaddingValues(bottom = 80.dp)) {
+                if (endpointCleanupFailed) item {
+                    Text("Network session cleanup failed. If checks or unlocking stall, force stop PeerUnlock in Android settings and reopen it. Check any uncertain unlock independently.",
+                        Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
+                }
                 if (model.publicId == null && !model.loading) item {
                     TextButton(onClick = { open(ListDialog.Identity) }, enabled = available, modifier = Modifier.padding(horizontal = 8.dp)) {
                         Text(if (model.identityError) "Identity inaccessible" else "Create enrollment identity")

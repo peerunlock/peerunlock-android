@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application") version "8.10.1"
     id("org.jetbrains.kotlin.android") version "2.2.10"
@@ -11,6 +13,7 @@ require(Regex("[1-9][0-9]*").matches(releaseCode) && (releaseCode.toLongOrNull()
     "Expected VERSION_CODE in the Android release range"
 }
 
+val mobileSha256 = "45537d744b3c2d883bfc4c9ad142211af8f76a1e624a48e8f93ea8ed2d8398fb"
 val nativeInput = layout.buildDirectory.dir("peerunlock-mobile")
 val mobileArchive by configurations.creating {
     isCanBeConsumed = false
@@ -20,7 +23,10 @@ val mobileArchive by configurations.creating {
 
 val unpackMobile by tasks.registering(Sync::class) {
     val contents = mobileArchive.elements.map { archive ->
-        tarTree(resources.gzip(archive.single().asFile))
+        val file = archive.single().asFile
+        val digest = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+        check(digest.joinToString("") { "%02x".format(it) } == mobileSha256) { "Invalid PeerUnlock mobile archive digest" }
+        tarTree(resources.gzip(file))
     }
     from(contents) {
         include("kotlin/**", "jniLibs/**")
@@ -72,7 +78,7 @@ kotlin { jvmToolchain(17) }
 tasks.named("preBuild") { dependsOn(unpackMobile) }
 
 dependencies {
-    mobileArchive("org.peerunlock:peerunlock-mobile:0.1.2@tar.gz")
+    mobileArchive("org.peerunlock:peerunlock-mobile:0.1.3@tar.gz")
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.10.1")

@@ -193,6 +193,40 @@ class UnlockFlowTest {
         checks.stop()
     }
 
+    @Test fun deliveryStartsInlineAndOnlyResumesOnWorkerAfterWipe() = runBlocking {
+        val caller = Thread.currentThread()
+        val flow = UnlockFlow()
+        val check = flow.begin(server)!!
+        val id = ByteArray(16) { 5 }
+        flow.checked(check, RequestStatus.Awaiting(id))
+        val prompt = flow.step as UnlockStep.Prompt
+        val sending = flow.take(prompt)!!
+        val bytes = byteArrayOf(1, 2)
+        val reply = CompletableDeferred<Unit>()
+        var entered = false
+        val transaction = async(start = CoroutineStart.UNDISPATCHED) {
+            sending.deliver(fixture { target, request, input ->
+                assertSame(caller, Thread.currentThread())
+                assertSame(check.target, target)
+                assertArrayEquals(id, request)
+                assertSame(bytes, input)
+                assertArrayEquals(byteArrayOf(1, 2), input)
+                entered = true
+                reply.await()
+                assertNotSame(caller, Thread.currentThread())
+                UnlockOutcome.DELIVERY_UNCONFIRMED
+            }, bytes)
+        }
+        assertTrue(entered)
+        assertArrayEquals(ByteArray(2), bytes)
+        flow.interrupt()
+        assertNull(flow.take(prompt))
+        reply.complete(Unit)
+        assertEquals(UNCONFIRMED, transaction.await().detail)
+        assertSame(caller, Thread.currentThread())
+        assertTrue(flow.finish(sending))
+    }
+
     @Test fun cancellationKeepsTheNativePhaseUntilItsResultArrives() = runBlocking {
         suspend fun afterInterrupt(reply: () -> UnlockOutcome): String {
             val flow = UnlockFlow()
@@ -215,6 +249,7 @@ class UnlockFlowTest {
         assertTrue(afterInterrupt { throw ClientException.Cancelled("test") }.contains("not submitted"))
         assertEquals(UNCONFIRMED, afterInterrupt { UnlockOutcome.DELIVERY_UNCONFIRMED })
         assertEquals(UNCONFIRMED, afterInterrupt { throw CancellationException() })
+        assertEquals(UNCONFIRMED, afterInterrupt { throw ClientException.ShutdownFailed("private") })
         assertEquals(UnlockOutcome.UNKNOWN.label, afterInterrupt { UnlockOutcome.UNKNOWN })
         assertEquals(UnlockOutcome.OBSERVED_UNLOCKED.label, afterInterrupt { UnlockOutcome.OBSERVED_UNLOCKED })
         assertEquals(UnlockOutcome.entries.size, UnlockOutcome.entries.map { it.label }.distinct().size)

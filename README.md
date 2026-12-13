@@ -12,7 +12,7 @@ When a server restarts and waits for its LUKS disk passphrase, you can check its
 
 **[Download the latest official GitHub release](https://github.com/peerunlock/peerunlock-android/releases/latest)**
 
-Requires **Android 11 (API 30) or later** on **arm64-v8a** or **x86_64**.
+Requires **Android 11 (API 30) or later** on **arm64-v8a** or **x86_64**. The bundled native library targets API 28. The app requires API 30 for its biometric and Keystore support, even if you enter passphrases manually.
 
 - `peerunlock-android-v<VERSION>.apk` is the signed APK. Verify it before opening it on your device to install.
 - `peerunlock-android-v<VERSION>-unsigned.apk` is for comparing reproducible builds.
@@ -54,6 +54,8 @@ The age beside a status tells you when the app first observed it. Open **Details
 Tap a row without an unlock arrow to check it again, or pull down to check all servers. The ring beside the name stays empty while the check waits for resources, then fills as it uses the connection and request time budget. It disappears when the check ends. Tapping again within two seconds of a manual check briefly shakes the ring if that check is still pending.
 
 The third line shows the latest unlock outcome and its age. It survives an app restart. If delivery or the result is uncertain, check the server independently before trying again. A disk unlock confirms that the volume opened. Verify separately that the server finished booting.
+
+If PeerUnlock reports **Network session cleanup failed**, fewer connections may be available. If checks or unlocking stall, check any uncertain unlock at the server first. In Android settings, open **Apps → PeerUnlock → Force stop**, then reopen the app. This restores connection capacity and keeps your identity and saved servers.
 
 **Uninstalling PeerUnlock or clearing its app data removes the phone’s client identity and saved servers.** If you lose the identity, remove its public ID from each server’s allowlist. Create a new identity, enroll it on each server and add the servers to the app again.
 

@@ -67,10 +67,10 @@ class StatusCancellationTest {
                     val loopback = InetAddress.getByName("127.0.0.1")
                     DatagramSocket(0, loopback).use { silent ->
                         DatagramSocket(0, loopback).use { sibling ->
-                            val cancelled = async { session.status(target(silent)) }
+                            val cancelled = async { pool.status(session, target(silent)) }
                             val other = async {
                                 try {
-                                    session.status(target(sibling))
+                                    pool.status(session, target(sibling))
                                     error("Silent peer returned a status")
                                 } catch (e: ClientException) {
                                     e
@@ -94,7 +94,7 @@ class StatusCancellationTest {
                             if (++reads == 2) replacement.complete(Unit)
                             val endpoint = pool.session(true)
                             beginStatus()
-                            endpoint.status(it.target()).rowStatus
+                            pool.status(endpoint, it.target()).rowStatus
                         }, failure = ::statusFailure, elapsed = SystemClock::elapsedRealtime)
                         try {
                             checks.reconcile(listOf(server), true, null)
@@ -113,7 +113,7 @@ class StatusCancellationTest {
                     DatagramSocket(0, loopback).use { retiring ->
                         val dial = async {
                             try {
-                                session.status(target(retiring))
+                                pool.status(session, target(retiring))
                                 error("Silent peer returned a status")
                             } catch (failure: ClientException) {
                                 failure
@@ -129,7 +129,7 @@ class StatusCancellationTest {
                                 assertTrue(dial.await() is ClientException.Cancelled)
                                 while (!session.uniffiIsDestroyed) delay(25)
                                 DatagramSocket(0, loopback).use { peer ->
-                                    val next = async { replacement.status(target(peer)) }
+                                    val next = async { fresh.status(replacement, target(peer)) }
                                     awaitDial(peer)
                                     next.cancelAndJoin()
                                 }
