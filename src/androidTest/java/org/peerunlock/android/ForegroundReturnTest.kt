@@ -13,12 +13,12 @@ import java.io.File
 import java.security.KeyStore
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
-@RunWith(AndroidJUnit4::class)
-class ForegroundReturnTest {
-    // This test launches the actual PeerModel, including its normal key cleanup.
+abstract class EmptyInstallationActivityTest {
+    // Launching the actual PeerModel runs its normal key cleanup.
     // Run on an empty installation. Read only public enrollment metadata when deciding to skip.
     private fun emptyInstallation(context: Context): Boolean {
         val files = context.noBackupFilesDir
@@ -33,8 +33,14 @@ class ForegroundReturnTest {
         }
     }
 
-    @Test fun genuineReturnWithRetainedAndReplacedDefaultNetworkCallbacks() {
+    @Before fun requireEmptyInstallation() {
         assumeTrue("Requires an empty disposable installation", emptyInstallation(ApplicationProvider.getApplicationContext()))
+    }
+}
+
+@RunWith(AndroidJUnit4::class)
+class ForegroundReturnTest : EmptyInstallationActivityTest() {
+    @Test fun genuineReturnWithRetainedAndReplacedDefaultNetworkCallbacks() {
         val callback = MainActivity::class.java.getDeclaredField("callback").apply { isAccessible = true }
         ActivityScenario.launch(MainActivity::class.java).use { host ->
             lateinit var original: Any

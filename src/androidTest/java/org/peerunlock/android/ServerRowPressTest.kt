@@ -36,6 +36,93 @@ class ServerRowPressTest : SyntheticServerActivityTest() {
         if (config.getOrNull(SemanticsActions.OnClick)?.label == label) this
         else children.firstNotNullOfOrNull { it.rowWithAction(label) }
 
+    private fun SemanticsNode.descendants(): List<SemanticsNode> = listOf(this) + children.flatMap { it.descendants() }
+
+    @Test fun oneBudgetRingResetsShakesAloneAndClears() {
+        launchHost().use { host ->
+            val server = SavedServer("row", "Lab", "ab".repeat(32), null)
+            lateinit var view: ComposeView
+            lateinit var checks: StatusChecks
+            var elapsed = 0L
+            var reply = CompletableDeferred<ServerStatus>()
+            val endpoint = CompletableDeferred<Unit>()
+            host.onActivity { activity ->
+                checks = StatusChecks(activity.lifecycleScope, read = {
+                    if (manualAt != null) endpoint.await()
+                    beginStatus()
+                    reply.await()
+                }, failure = ::statusFailure, elapsed = { elapsed })
+                checks.reconcile(listOf(server), true, null)
+                elapsed = 12_500
+                view = ComposeView(activity)
+                activity.setContentView(view)
+                view.setContent {
+                    ServerRow(ServerRowState(server, checks[server.key], null), remember { mutableStateOf(0L) },
+                        true, false, {}, { checks.refresh(server.key) }, {}, {})
+                }
+            }
+
+            fun awaitRing(expected: Float?): Pair<Rect?, List<Rect>> {
+                val until = SystemClock.uptimeMillis() + 5000
+                do {
+                    var result: Pair<Rect?, List<Rect>>? = null
+                    host.onActivity {
+                        val root = view.getChildAt(0) as? RootForTest ?: return@onActivity
+                        val nodes = root.semanticsOwner.unmergedRootSemanticsNode.descendants()
+                        val text = nodes.filter { SemanticsProperties.Text in it.config }
+                        if (text.isEmpty()) return@onActivity
+                        val rings = nodes.filter { SemanticsProperties.ProgressBarRangeInfo in it.config }
+                        assertTrue(rings.size <= 1)
+                        val ring = rings.singleOrNull()
+                        val range = ring?.config?.get(SemanticsProperties.ProgressBarRangeInfo)
+                        if (range != null) assertEquals(0f..1f, range.range)
+                        if (range?.current == expected) result = ring?.boundsInRoot to text.map { it.boundsInRoot }
+                    }
+                    result?.let { return it }
+                    SystemClock.sleep(16)
+                } while (SystemClock.uptimeMillis() < until)
+                throw AssertionError("Missing budget fraction $expected")
+            }
+
+            awaitRing(0.5f)
+            host.onActivity { checks.refresh(server.key) }
+            awaitRing(0f)
+            host.onActivity {
+                elapsed += 500
+                assertNull(checks[server.key]!!.progress!!.started)
+                endpoint.complete(Unit)
+                elapsed += 1000
+            }
+            val (ring, text) = awaitRing(0.04f)
+            val original = checkNotNull(ring)
+            host.onActivity { checks.refresh(server.key) }
+            val scale = android.provider.Settings.Global.getFloat(view.context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+            var moved = false
+            val until = SystemClock.uptimeMillis() + (300 * scale.coerceAtLeast(1f)).toLong()
+            do {
+                SystemClock.sleep(16)
+                val (current, labels) = awaitRing(0.04f)
+                assertEquals(text, labels)
+                val dx = checkNotNull(current).left - original.left
+                assertEquals(original.top, current.top, 0.01f)
+                assertTrue(kotlin.math.abs(dx) <= view.resources.displayMetrics.density * 3 + 1)
+                if (kotlin.math.abs(dx) > 0.1f) moved = true
+            } while (SystemClock.uptimeMillis() < until)
+            assertEquals(scale >= 1f, moved)
+            assertEquals(original, awaitRing(0.04f).first)
+            host.onActivity { reply.complete(ServerStatus.NotAwaiting) }
+            awaitRing(null)
+            host.onActivity {
+                reply = CompletableDeferred()
+                checks.refresh(server.key)
+            }
+            awaitRing(0f)
+            host.onActivity { checks.stop() }
+            awaitRing(null)
+        }
+    }
+
     @Test fun heldRefreshPressCannotAcquireUnlockOnRelease() {
         launchHost().use { host ->
             val server = SavedServer("row", "A long enrollment name that wraps on a narrow display", "ab".repeat(32), null)
@@ -84,7 +171,7 @@ class ServerRowPressTest : SyntheticServerActivityTest() {
                             assertTrue("Last unlock: Unconfirmed · 2m ago" in text)
                             if (label == "Unlock") {
                                 assertTrue("Awaiting unlock" in text)
-                                assertTrue("Last status check, 8s ago" in
+                                assertTrue("Status first observed, 8s ago" in
                                     row.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty())
                             }
                             bounds = row.boundsInRoot

@@ -1,6 +1,7 @@
 package org.peerunlock.android
 
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -25,6 +26,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
@@ -85,7 +87,7 @@ internal fun PeerUnlockApp(model: PeerModel) {
                     item {
                         Column(Modifier.padding(horizontal = 16.dp)) {
                             Text(message, color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = { model.reload() }) { Text("Reload") }
+                            TextButton(onClick = { model.reload() }, enabled = available) { Text("Reload") }
                         }
                     }
                 }
@@ -116,21 +118,21 @@ internal fun PeerUnlockApp(model: PeerModel) {
                     }
                 }
             }
-            val sending = model.unlock.step as? UnlockStep.Sending
-            val label = sending?.let { if (model.cancelling) "Stopping…" else "Unlocking ${it.prompt.check.server.name}…" }
-                ?: model.activityLabel
-            if (model.working && label != null && model.entry == null) {
-                Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(), tonalElevation = 4.dp) {
-                    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, Modifier.weight(1f))
-                        if (sending == null) TextButton(onClick = model::dismiss) { Text("Cancel") }
-                        else TextButton(onClick = model::cancelSubmission, enabled = !model.cancelling) { Text("Stop waiting") }
-                    }
-                }
-            }
         }
     }
 
+    // During a window handoff Back still belongs to the foreground operation.
+    BackHandler(enabled = model.working, onBack = model::cancelHandoff)
+    if (model.entry != null) {
+        UnlockDialog(model)
+        return
+    }
+    if (model.working) {
+        model.progress?.let { progress ->
+            OperationProgressDialog(progress, model.cancelling) { model.cancelProgress(progress) }
+        }
+        return
+    }
     when (val dialog = model.dialog) {
         null -> Unit
         ListDialog.Identity -> IdentityDialog(model, close)
@@ -154,13 +156,32 @@ internal fun PeerUnlockApp(model: PeerModel) {
             confirmButton = { TextButton(onClick = { model.remove(dialog.server) }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
     }
-    UnlockDialog(model)
+}
+
+@Composable
+private fun OperationProgressDialog(progress: OperationProgress, stopping: Boolean, onAction: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = { if (!progress.waitingForResult) onAction() },
+        properties = DialogProperties(dismissOnBackPress = !progress.waitingForResult, dismissOnClickOutside = false),
+        title = { Text(if (progress.waitingForResult) "Unlocking ${progress.serverName}" else progress.serverName) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(if (stopping) "Stopping the wait…" else progress.message)
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onAction, enabled = !stopping) {
+                Text(if (progress.waitingForResult) "Stop waiting" else "Cancel")
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ServerPullRefresh(enabled: Boolean, refresh: () -> Unit, modifier: Modifier = Modifier,
-                              content: @Composable BoxScope.() -> Unit) {
+                              content: @Composable () -> Unit) {
     val state = rememberPullToRefreshState()
     val scope = rememberCoroutineScope()
     val gesture = if (enabled) Modifier.pullToRefresh(isRefreshing = false, state = state, onRefresh = {

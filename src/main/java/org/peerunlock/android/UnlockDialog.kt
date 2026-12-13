@@ -84,6 +84,7 @@ internal fun UnlockDialog(model: PeerModel) {
         field?.text?.clear()
         model.dismissEntry(request)
     }
+    // Both layouts put the secret field in a dedicated dialog window.
     val properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
     val entryContent: @Composable () -> Unit = {
         Text(request.server.name,

@@ -140,13 +140,12 @@ class UnlockFlowTest {
         val late = CompletableDeferred<Unit>()
         val resumed = CompletableDeferred<ServerStatus>()
         var reads = 0
-        var elapsed = 0L
         val checks = StatusChecks(this, read = {
             if (++reads == 1) {
                 withContext(NonCancellable) { late.await() }
                 ServerStatus.NotAwaiting
             } else resumed.await()
-        }, failure = ::statusFailure, elapsed = { elapsed })
+        }, failure = ::statusFailure, elapsed = { 0L })
         checks.reconcile(listOf(server), true, null)
         yield()
         val flow = UnlockFlow()
@@ -182,16 +181,12 @@ class UnlockFlowTest {
         checks.reconcile(listOf(server), true, null)
         yield()
         val row = checks[server.key]!!
-        elapsed = 5_000
         assertEquals(CheckedStatus(ServerStatus.Awaiting, 0), row.latest)
         assertNull(row.awaitingPeriod)
         assertEquals(2, reads)
         resumed.complete(ServerStatus.Awaiting)
         yield()
-        val intent = AwaitingPresentation(row.awaitingPeriod!!, elapsed)
-        elapsed += 249
-        checks.tap(server, intent) { fail("Rearmed too early after successful delivery") }
-        elapsed++
+        val intent = AwaitingPresentation(row.awaitingPeriod!!)
         var eligible = false
         checks.tap(server, intent) { eligible = true }
         assertTrue(eligible)

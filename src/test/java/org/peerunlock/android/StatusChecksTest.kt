@@ -1,6 +1,7 @@
 package org.peerunlock.android
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -47,6 +48,7 @@ class StatusChecksTest {
         val calls = mutableListOf<Call>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val checks = StatusChecks(scope, read = {
+            beginStatus()
             val call = Call(it, clock.time)
             calls.add(call)
             if (ignoreCancellation) withContext(NonCancellable) { call.reply.await() } else call.reply.await()
@@ -88,20 +90,29 @@ class StatusChecksTest {
         f.calls[1].finish()
         f.clock.advance(500)
         f.checks.refresh("a")
-        assertTrue(f.row("a").manualProgress)
+        assertNotNull(f.row("a").progress)
         f.calls.last().finish()
-        assertFalse(f.row("a").manualProgress)
+        assertNull(f.row("a").progress)
+        f.checks.refresh("a") // The completed request imposes no cooldown, even in the same tick.
+        val current = f.row("a").progress!!
         f.clock.advance(2499)
         f.checks.refresh("a")
+        f.checks.refresh("a")
+        assertSame(current, f.row("a").progress)
+        assertEquals(2, current.shakes)
+        assertEquals(500L, current.manualAt)
+        assertEquals(1999f / 25_000, current.fraction(), 0f)
         f.clock.advance(2500)
         f.checks.refresh("a")
+        assertNotSame(current, f.row("a").progress)
+        assertEquals(0f, f.row("a").progress!!.fraction(), 0f)
         f.calls.last().finish()
         f.clock.advance(30_000)
         assertEquals(listOf(0L, 30_000L), f.starts("b"))
-        assertEquals(listOf(0L, 500L, 2500L), f.starts("a"))
+        assertEquals(listOf(0L, 500L, 500L, 2500L), f.starts("a"))
         f.clock.advance(32_500)
         assertEquals(32_500L, f.starts("a").last())
-        assertFalse(f.row("a").manualProgress)
+        assertNull(f.row("a").progress!!.manualAt)
     }
 
     @Test fun globalReplacesIndividualAndDebouncesOnlySubsequentGlobalGestures() = Fixture().use { f ->
@@ -110,10 +121,10 @@ class StatusChecksTest {
         f.clock.advance(100)
         f.checks.refreshAll()
         assertEquals(listOf(0L, 0L, 100L), f.starts("a"))
-        assertTrue(f.row("a").manualProgress)
-        assertTrue(f.row("b").manualProgress)
+        assertNotNull(f.row("a").progress)
+        assertNotNull(f.row("b").progress)
         f.calls.last().finish()
-        assertFalse(f.row("b").manualProgress)
+        assertNull(f.row("b").progress)
         f.clock.advance(2099)
         f.checks.refreshAll()
         f.clock.advance(2100)
@@ -122,18 +133,23 @@ class StatusChecksTest {
         assertEquals(2100L, f.starts("a").last())
     }
 
-    @Test fun queuedProgressExpiresFromGestureAndLateCompletionStillPublishes() = Fixture(true).use { f ->
+    @Test fun queuedProgressWaitsForAdmissionAndLateCompletionStillPublishes() = Fixture(true).use { f ->
         f.enroll("a", "b", "c", "d", "queued")
         assertEquals(4, f.calls.size)
+        val automatic = f.row("queued").progress!!
+        assertNull(automatic.started)
         f.checks.refresh("queued")
-        f.clock.advance(4999)
-        assertTrue(f.row("queued").manualProgress)
+        val manual = f.row("queued").progress!!
+        assertNotSame(automatic, manual)
         f.clock.advance(5000)
-        assertFalse(f.row("queued").manualProgress)
+        assertNull(manual.started)
+        assertEquals(0f, manual.fraction(), 0f)
         assertTrue(f.starts("queued").isEmpty())
         f.calls[0].finish()
         assertEquals(listOf(5000L), f.starts("queued"))
+        assertEquals(5000L, manual.started)
         f.clock.advance(8000)
+        assertEquals(0.12f, manual.fraction(), 0f)
         f.calls.last().finish(ServerStatus.Awaiting)
         assertEquals(CheckedStatus(ServerStatus.Awaiting, 18_000), f.row("queued").latest)
         f.clock.advance(30_000)
@@ -152,11 +168,10 @@ class StatusChecksTest {
         f.checks.refresh("lab")
         f.calls[1].reply.completeExceptionally(ClientException.Unauthorized("obsolete"))
         assertNull(f.row("lab").latest)
-        f.clock.advance(6999)
-        assertTrue(f.row("lab").manualProgress)
         f.clock.advance(7000)
-        assertFalse(f.row("lab").manualProgress)
+        assertEquals(0.2f, f.row("lab").progress!!.fraction(), 0f)
         f.calls.last().finish(ServerStatus.Unreachable)
+        assertNull(f.row("lab").progress)
         assertEquals(CheckedStatus(ServerStatus.Unreachable, 17_000), f.row("lab").latest)
         f.clock.advance(32_000)
         assertEquals(listOf(0L, 0L, 2000L, 32_000L), f.starts("lab"))
@@ -173,7 +188,7 @@ class StatusChecksTest {
         f.clock.advance(30_000)
         assertEquals(listOf(0L), f.starts("slow"))
         assertEquals(listOf(0L, 30_000L), f.starts("healthy"))
-        assertFalse(f.row("slow").manualProgress)
+        assertNull(f.row("slow").progress!!.started)
         f.calls[0].finish(ServerStatus.Unreachable)
         assertNull(f.row("slow").latest)
         assertEquals(listOf(0L, 30_000L), f.starts("slow"))
@@ -181,31 +196,29 @@ class StatusChecksTest {
         assertSame(ServerStatus.Awaiting, f.row("slow").latest?.status)
     }
 
-    @Test fun presentationStartsOnScreenAndExpiredOrRefreshIntentCannotUnlock() = Fixture().use { f ->
+    @Test fun visibleAwaitingAdmitsImmediatelyAndObsoleteOrRefreshIntentCannotUnlock() = Fixture().use { f ->
         f.enroll("a")
         val row = f.row("a")
         f.calls.single().finish(ServerStatus.Awaiting)
         f.clock.advance(1000) // The row is first presented well after the native reply.
-        val intent = AwaitingPresentation(row.awaitingPeriod!!, f.clock.time)
+        val intent = AwaitingPresentation(row.awaitingPeriod!!)
         var unlocks = 0
         fun tap(action: AwaitingPresentation?) = f.checks.tap(row.server, action) { unlocks++ }
-        f.clock.advance(1249)
         tap(intent)
-        assertEquals(0, unlocks)
+        assertEquals(1, unlocks)
         tap(null)
         f.calls.last().finish(ServerStatus.Awaiting)
-        f.clock.advance(1250)
         tap(intent)
-        assertEquals(1, unlocks)
+        assertEquals(2, unlocks)
         tap(null)
-        assertEquals(1, unlocks)
+        assertEquals(2, unlocks)
         row.publish(ServerStatus.NotAwaiting, 99)
         tap(intent)
         row.publish(ServerStatus.Awaiting, 100)
         tap(intent)
-        val scrolledAway = AwaitingPresentation(row.awaitingPeriod!!, 0).apply { visible = false }
+        val scrolledAway = AwaitingPresentation(row.awaitingPeriod!!).apply { visible = false }
         tap(scrolledAway)
-        assertEquals(1, unlocks)
+        assertEquals(2, unlocks)
     }
 
     @Test fun statusAndOutcomeRemainIndependentAfterUnconfirmedDelivery() = Fixture().use { f ->
@@ -213,21 +226,21 @@ class StatusChecksTest {
         f.enroll("a")
         val check = f.row("a")
         fun snapshot() = ServerRowState(check.server, check, history)
-        assertSame(ServerStatus.Unchecked, snapshot().status)
+        assertSame(ServerStatus.Unknown, snapshot().status)
         f.calls.single().finish(ServerStatus.Awaiting)
         f.checks.refresh("a")
         val refreshing = snapshot()
         assertSame(ServerStatus.Awaiting, refreshing.status)
         assertEquals(10_000L, refreshing.checkedAt)
         assertNotNull(refreshing.awaitingPeriod)
-        assertTrue(refreshing.checking)
+        assertNotNull(refreshing.progress)
         f.clock.advance(2300)
         f.calls.last().finish()
         val completed = snapshot()
         assertSame(ServerStatus.NotAwaiting, completed.status)
         assertEquals(12_300L, completed.checkedAt)
         assertNull(completed.awaitingPeriod)
-        assertFalse(completed.checking)
+        assertNull(completed.progress)
         assertSame(refreshing.history, completed.history)
         assertEquals("Unconfirmed", completed.history!!.result.label)
         assertEquals(123L, completed.history.at)
@@ -271,17 +284,17 @@ class StatusChecksTest {
         assertEquals(CheckedStatus(ServerStatus.NotAwaiting, 40_000), current.latest)
     }
 
-    @Test fun networkLossHidesInlineAgeAndKeepsCompletedCheckTimeForDetails() = Fixture().use { f ->
+    @Test fun networkLossClearsBothTimesAndEligibility() = Fixture().use { f ->
         f.enroll("a")
         f.calls.single().finish(ServerStatus.Awaiting)
         val check = f.row("a")
-        assertEquals(10_000L, ServerRowState(check.server, check, null).inlineCheckedAt)
+        assertEquals(10_000L, ServerRowState(check.server, check, null).observedSince)
         f.clock.advance(10_000)
         f.enroll("a", active = false)
         val row = ServerRowState(check.server, check, null, ServerStatus.Error("No active network"))
         assertEquals("No active network", row.status.detail)
-        assertNull(row.inlineCheckedAt)
-        assertEquals(10_000L, row.checkedAt)
+        assertNull(row.observedSince)
+        assertNull(row.checkedAt)
         assertNull(row.awaitingPeriod)
     }
 
@@ -290,19 +303,15 @@ class StatusChecksTest {
         val check = f.row("a")
         f.calls.single().finish(ServerStatus.Awaiting)
         for (background in listOf(true, false)) {
-            val retained = check.latest
-            val old = AwaitingPresentation(check.awaitingPeriod!!, f.clock.time)
+            val old = AwaitingPresentation(check.awaitingPeriod!!)
             if (background) f.enroll("a", active = false) else f.checks.stop()
             f.enroll("a")
             f.clock.advance(f.clock.time + 10_000)
-            assertSame(retained, check.latest)
+            assertNull(check.latest)
             assertNull(check.awaitingPeriod)
             f.checks.tap(check.server, old) { fail("Retained status granted unlock") }
             f.calls.last().finish(ServerStatus.Awaiting)
-            val presented = AwaitingPresentation(check.awaitingPeriod!!, f.clock.time)
-            f.clock.advance(f.clock.time + 249)
-            f.checks.tap(check.server, presented) { fail("Fresh presentation admitted too soon") }
-            f.clock.advance(f.clock.time + 1)
+            val presented = AwaitingPresentation(check.awaitingPeriod!!)
             f.checks.tap(check.server, old) { fail("Retired presentation granted unlock") }
             var admitted = false
             f.checks.tap(check.server, presented) { admitted = true }
@@ -321,7 +330,7 @@ class StatusChecksTest {
             ClientException.InvalidResponse("private") to "Invalid server response",
         )) {
             f.calls.last().finish(ServerStatus.Awaiting)
-            val previous = AwaitingPresentation(check.awaitingPeriod!!, f.clock.time)
+            val previous = AwaitingPresentation(check.awaitingPeriod!!)
             f.clock.advance(f.clock.time + 2000)
             f.checks.refresh("a")
             f.calls.last().reply.completeExceptionally(error)
@@ -345,7 +354,7 @@ class StatusChecksTest {
         f.enroll("a")
         f.calls.first().finish(ServerStatus.Unreachable)
         assertNull(f.row("a").latest)
-        assertFalse(f.row("a").manualProgress)
+        assertNull(f.row("a").progress!!.manualAt)
         f.checks.stop() // Network configuration changed while foreground.
         f.enroll("a")
         f.calls[1].finish(ServerStatus.Awaiting) // Returns after the replacement was accepted.
@@ -375,7 +384,57 @@ class StatusChecksTest {
         flow.finish(sending)
         f.enroll("target", "peer")
         assertEquals(90_000L, f.starts("target").last())
-        assertFalse(f.row("target").manualProgress)
+        assertNull(f.row("target").progress!!.manualAt)
+    }
+
+    @Test fun automaticAndManualBudgetStaysVisibleThroughOverrunUntilSettlementOrCancellation() = Fixture().use { f ->
+        f.enroll("lab")
+        val row = f.row("lab")
+        val auto = row.progress!!
+        assertNull(auto.manualAt)
+        assertEquals(0f, auto.fraction(), 0f)
+        f.clock.advance(12_500)
+        assertEquals(0.5f, auto.fraction(), 0f)
+        f.checks.refresh("lab")
+        val manual = row.progress!!
+        assertEquals(0f, manual.fraction(), 0f)
+        f.clock.advance(50_000)
+        assertSame(manual, row.progress)
+        assertEquals(1f, manual.fraction(), 0f)
+        f.calls.last().finish()
+        assertNotSame(manual, row.progress) // Already due, start a single new automatic read.
+        assertEquals(0f, row.progress!!.fraction(), 0f)
+        f.checks.stop()
+        assertNull(row.progress)
+        assertNull(row.latest)
+    }
+
+    @Test fun observationsSurviveConfirmationsAndDiagnosticsButNotTransitionsOrRetirement() = Fixture().use { f ->
+        f.enroll("lab")
+        val row = f.row("lab")
+        val history = UnlockHistory(UnlockResult.Unconfirmed, 123)
+        fun snapshot() = ServerRowState(row.server, row, history)
+        f.calls.single().finish(ServerStatus.Unreachable)
+        f.clock.advance(30_000)
+        assertEquals(10_000L, snapshot().observedSince)
+        f.calls.last().finish(ServerStatus.TimedOut)
+        assertEquals(40_000L, snapshot().checkedAt)
+        assertEquals(10_000L, snapshot().observedSince)
+        f.checks.refresh("lab")
+        f.clock.advance(31_000)
+        f.calls.last().finish(ServerStatus.Error("first"))
+        f.checks.refresh("lab")
+        f.clock.advance(32_000)
+        f.calls.last().finish(ServerStatus.Error("updated"))
+        assertEquals("updated", snapshot().status.detail)
+        assertEquals(41_000L, snapshot().observedSince)
+        assertEquals(42_000L, snapshot().checkedAt)
+        f.checks.stop()
+        f.enroll("lab")
+        assertSame(ServerStatus.Unknown, snapshot().status)
+        assertNull(snapshot().observedSince)
+        assertNull(snapshot().checkedAt)
+        assertSame(history, snapshot().history)
     }
 
     @Test fun compactTimeAndUnreachableDiagnostics() {
@@ -387,5 +446,131 @@ class StatusChecksTest {
         assertEquals(ServerSection.Unreachable, statusFailure(ClientException.Unreachable("fixture")).section)
         assertEquals(0, swipeRevealPixels(-0.1f, 144f))
         assertEquals(144, swipeRevealPixels(-150f, 144f))
+    }
+
+    @Test fun daemonDisappearsAfterSuccessThenForegroundAndManualChecksPublish() =
+        Fixture(ignoreCancellation = true, failure = ::statusFailure).use { f ->
+            f.enroll("lab")
+            val row = f.row("lab")
+            f.calls.single().finish(ServerStatus.Awaiting)
+            val flow = UnlockFlow()
+            val check = flow.begin(row.server)!!
+            f.enroll("lab", suspended = "lab")
+            flow.checked(check, uniffi.peerunlock_mobile.RequestStatus.Awaiting(ByteArray(16)))
+            val sending = flow.take(flow.step as UnlockStep.Prompt)!!
+            f.clock.advance(1000)
+            val success = UnlockHistory(UnlockResult.Reported(UnlockOutcome.OBSERVED_UNLOCKED), 11_000)
+            assertTrue(flow.finish(sending))
+            f.enroll("lab")
+            assertSame(ServerStatus.Awaiting, row.latest?.status)
+            f.calls.last().finish(ServerStatus.NotAwaiting)
+            assertEquals(CheckedStatus(ServerStatus.NotAwaiting, 11_000), row.latest)
+
+            for (due in listOf(31_000L, 61_000L, 91_000L)) {
+                f.clock.advance(due)
+                assertEquals(due, f.starts("lab").last())
+                f.clock.advance(due + 8000)
+                f.calls.last().reply.completeExceptionally(ClientException.TimedOut("offline"))
+                assertEquals(CheckedStatus(ServerStatus.TimedOut, due + 18_000, 49_000), row.latest)
+            }
+            f.enroll("lab", active = false)
+            f.clock.advance(121_000)
+            f.enroll("lab")
+            val retired = f.calls.last()
+            f.clock.advance(122_000)
+            f.checks.refresh("lab")
+            assertNotNull(row.progress)
+            f.clock.advance(130_000)
+            assertNull(row.progress!!.started)
+            retired.finish(ServerStatus.Awaiting)
+            assertNull(row.latest)
+            assertEquals(130_000L, f.calls.last().start)
+            f.calls.last().reply.completeExceptionally(ClientException.Unreachable("offline"))
+            val snapshot = ServerRowState(row.server, row, success)
+            assertSame(ServerStatus.Unreachable, snapshot.status)
+            assertEquals(140_000L, snapshot.checkedAt)
+            assertEquals(11_000L, snapshot.history!!.at)
+        }
+
+    @Test fun greenIconUsesOnlyEligibleLiveStatesAndTheTimeOfVerifiedSuccess() {
+        val server = SavedServer("lab", "Lab", "ab".repeat(32), null)
+        val check = ServerCheck(server)
+        val at = 100_000L
+        val success = UnlockHistory(UnlockResult.Reported(UnlockOutcome.OBSERVED_UNLOCKED), at)
+        for (status in listOf(ServerStatus.Unknown, ServerStatus.Unreachable, ServerStatus.TimedOut, ServerStatus.NotAwaiting)) {
+            check.publish(status, at + 59_000)
+            val row = ServerRowState(server, check, success)
+            assertTrue(row.showRecentSuccess(at))
+            assertTrue(row.showRecentSuccess(at + 59_999))
+            assertFalse(row.showRecentSuccess(at + 60_000))
+            assertSame(status, row.status)
+            assertEquals(at + 59_000, row.checkedAt)
+        }
+        for (status in listOf(ServerStatus.Awaiting, ServerStatus.BackendUnavailable,
+            statusFailure(ClientException.Unauthorized("test")), statusFailure(ClientException.IdentityVerification("test")),
+            statusFailure(ClientException.KeyExchange("test")), statusFailure(ClientException.InvalidResponse("test")))) {
+            check.publish(status, at)
+            assertFalse(ServerRowState(server, check, success).showRecentSuccess(at))
+        }
+        assertFalse(ServerRowState(server, null, success, ServerStatus.Error("No active network")).showRecentSuccess(at))
+        for (outcome in UnlockOutcome.entries.filter { it != UnlockOutcome.OBSERVED_UNLOCKED }) {
+            assertFalse(ServerRowState(server, null, success.copy(result = UnlockResult.Reported(outcome))).showRecentSuccess(at))
+        }
+        for (invalid in listOf(Long.MIN_VALUE, -1L, 0L, at + 1, Long.MAX_VALUE)) {
+            assertFalse(ServerRowState(server, null, success.copy(at = invalid)).showRecentSuccess(at))
+        }
+        assertFalse(ServerRowState(server, null, null).showRecentSuccess(at))
+        assertFalse(ServerRowState(server, null, success.copy(result = UnlockResult.Unconfirmed)).showRecentSuccess(at))
+    }
+
+    @Test fun nativeCancellationFromACurrentEndpointPublishesAndKeepsChecking() =
+        assertFailedReadContinues(ClientException.Cancelled("native"))
+
+    @Test fun cancellationOfAnAwaitedDependencyDoesNotKillTheCurrentChecker() =
+        assertFailedReadContinues(CancellationException("opening cancelled"))
+
+    private fun assertFailedReadContinues(error: Exception) =
+        Fixture(failure = ::statusFailure).use { f ->
+            f.enroll("lab")
+            val row = f.row("lab")
+            f.calls.single().finish(ServerStatus.NotAwaiting)
+            f.clock.advance(30_000)
+            f.calls.last().reply.completeExceptionally(error)
+            assertNotNull(row.owner)
+            assertTrue(row.latest?.status is ServerStatus.Error)
+            assertEquals("Status check cancelled", row.latest?.status?.detail)
+            assertEquals(40_000L, row.latest?.at)
+            f.clock.advance(60_000)
+            f.calls.last().finish(ServerStatus.Awaiting)
+            assertEquals(CheckedStatus(ServerStatus.Awaiting, 70_000), row.latest)
+        }
+
+    @Test fun replacementNeedsOnlyTheRetiredReadToSettle() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val retiredRead = CompletableDeferred<Unit>()
+        val reply = CompletableDeferred<ServerStatus>()
+        var reads = 0
+        val checks = StatusChecks(scope, read = {
+            when (++reads) {
+                1 -> ServerStatus.NotAwaiting
+                2 -> withContext(NonCancellable) { retiredRead.await(); ServerStatus.Awaiting }
+                else -> reply.await()
+            }
+        }, failure = ::statusFailure, elapsed = { 0L })
+        try {
+            val server = SavedServer("lab", "Lab", "ab".repeat(32), null)
+            checks.reconcile(listOf(server), true, null)
+            checks.refresh("lab")
+            checks.refreshAll()
+            assertEquals(2, reads)
+            retiredRead.complete(Unit)
+            assertEquals(3, reads)
+            assertSame(ServerStatus.NotAwaiting, checks["lab"]?.latest?.status)
+            reply.complete(ServerStatus.Unreachable)
+            assertSame(ServerStatus.Unreachable, checks["lab"]?.latest?.status)
+        } finally {
+            checks.stop()
+            scope.cancel()
+        }
     }
 }

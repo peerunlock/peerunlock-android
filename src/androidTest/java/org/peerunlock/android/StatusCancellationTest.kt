@@ -2,6 +2,7 @@ package org.peerunlock.android
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
@@ -11,9 +12,11 @@ import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.security.KeyStore
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -83,9 +86,57 @@ class StatusCancellationTest {
                     }
                     assertSame(session, pool.session(true))
                     DatagramSocket(0, loopback).use { next ->
-                        val reuse = async { session.status(target(next)) }
-                        awaitDial(next)
-                        withTimeout(2_000) { reuse.cancelAndJoin() }
+                        val addr = target(next)
+                        val server = SavedServer("silent", "Silent peer", addr.serverId, addr.directAddress)
+                        var reads = 0
+                        val replacement = CompletableDeferred<Unit>()
+                        val checks = StatusChecks(this, read = {
+                            if (++reads == 2) replacement.complete(Unit)
+                            val endpoint = pool.session(true)
+                            beginStatus()
+                            endpoint.status(it.target()).rowStatus
+                        }, failure = ::statusFailure, elapsed = SystemClock::elapsedRealtime)
+                        try {
+                            checks.reconcile(listOf(server), true, null)
+                            awaitDial(next)
+                            checks.refresh(server.key)
+                            withTimeout(2_000) { replacement.await() }
+                            val row = checkNotNull(checks[server.key])
+                            withTimeout(30_000) { while (row.latest == null) delay(25) }
+                            assertTrue(row.latest?.status is ServerStatus.UnreachableRow)
+                            assertNull(row.progress)
+                        } finally {
+                            checks.stop()
+                        }
+                    }
+                    // Retire during a real dial. A fresh pool can open while the first drains.
+                    DatagramSocket(0, loopback).use { retiring ->
+                        val dial = async {
+                            try {
+                                session.status(target(retiring))
+                                error("Silent peer returned a status")
+                            } catch (failure: ClientException) {
+                                failure
+                            }
+                        }
+                        awaitDial(retiring)
+                        pool.retire()
+                        val fresh = NetworkSessions(identity, config)
+                        try {
+                            withTimeout(30_000) {
+                                val replacement = fresh.session(true)
+                                assertNotSame(session, replacement)
+                                assertTrue(dial.await() is ClientException.Cancelled)
+                                while (!session.uniffiIsDestroyed) delay(25)
+                                DatagramSocket(0, loopback).use { peer ->
+                                    val next = async { replacement.status(target(peer)) }
+                                    awaitDial(peer)
+                                    next.cancelAndJoin()
+                                }
+                            }
+                        } finally {
+                            fresh.retire()
+                        }
                     }
                 } finally {
                     pool.retire()

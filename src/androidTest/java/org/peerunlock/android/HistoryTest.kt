@@ -70,6 +70,12 @@ class HistoryTest {
             val success = db.history().getValue(server.key)
             assertEquals(42L, success.at)
             assertEquals(observed, success.result.native)
+            val restarted = ServerRowState(renamed, null, success)
+            assertSame(ServerStatus.Unknown, restarted.status)
+            assertNull(restarted.checkedAt)
+            assertNull(restarted.awaitingPeriod)
+            assertTrue(restarted.showRecentSuccess(60_041))
+            assertFalse(restarted.showRecentSuccess(60_042))
             // Simulate process death after the durable pre-submission write.
             db.setHistory(renamed, UnlockHistory(UnlockResult.Unconfirmed, 73))
         }

@@ -66,18 +66,23 @@ class MainActivity : ComponentActivity() {
     private var promptOwner: CompletableDeferred<PromptDecision>? = null
 
     private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = detach()
+        override fun onReceive(context: Context, intent: Intent) = detach(locked = true)
     }
 
-    internal fun ready() = resumed && top && !isFinishing && !isDestroyed &&
-        getSystemService(PowerManager::class.java).isInteractive &&
+    private fun unlocked() = getSystemService(PowerManager::class.java).isInteractive &&
         !getSystemService(KeyguardManager::class.java).isDeviceLocked
+
+    internal fun ready() = resumed && top && !isFinishing && !isDestroyed && unlocked()
 
     internal fun matches(config: NetworkConfig): Boolean = manager.activeNetwork == config.network &&
         manager.getLinkProperties(config.network) == config.links
 
     internal suspend fun authorize(cipher: Cipher, server: SavedServer, saving: Boolean) {
         if (!ready() || promptOwner != null) throw kotlinx.coroutines.CancellationException()
+        // Compose may still be detaching the entry or progress window. Give the host
+        // focus before opening Android's prompt. Lifecycle cancellation still applies.
+        interactive.first { it }
+        if (!ready() || !hasWindowFocus() || promptOwner != null) throw kotlinx.coroutines.CancellationException()
         if (!getSystemService(KeyguardManager::class.java).isDeviceSecure) throw BiometricUnavailable()
         val signal = CancellationSignal()
         val result = CompletableDeferred<PromptDecision>()
@@ -126,7 +131,6 @@ class MainActivity : ComponentActivity() {
         // Only Android-restored Activity state may supply the interrupted-submission marker.
         intent.replaceExtras(null as Bundle?)
         super.onCreate(savedInstanceState)
-        model.protectWindowDuringOperation(window)
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
         enableEdgeToEdge()
         setContent {
@@ -150,13 +154,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun observeNetwork() {
-        if (!getSystemService(PowerManager::class.java).isInteractive) return
+        if (!unlocked()) return detach(locked = true)
         if (callback == null) registerNetworkObserver()
         if (!model.foreground) {
             val network = manager.activeNetwork
             val config = network?.let { manager.getLinkProperties(it) }?.let { NetworkConfig(network, it) }
             currentNetwork = network
-            model.environment(true, config, disconnected = network == null)
+            model.environment(config, disconnected = network == null)
         }
     }
 
@@ -165,19 +169,19 @@ class MainActivity : ComponentActivity() {
             override fun onAvailable(network: Network) {
                 if (callback !== this || currentNetwork == network) return
                 currentNetwork = network
-                if (model.foreground) model.environment(true, null)
+                if (model.foreground) model.environment(null)
             }
 
             override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
                 if (callback === this && currentNetwork == network && model.foreground) {
-                    model.environment(true, NetworkConfig(network, properties))
+                    model.environment(NetworkConfig(network, properties))
                 }
             }
 
             override fun onLost(network: Network) {
                 if (callback !== this || currentNetwork != network) return
                 currentNetwork = null
-                if (model.foreground) model.environment(true, null, disconnected = true)
+                if (model.foreground) model.environment(null, disconnected = true)
             }
         }
         callback = observer
@@ -202,17 +206,17 @@ class MainActivity : ComponentActivity() {
         super.onUserLeaveHint()
     }
 
-    private fun detach() {
+    private fun detach(locked: Boolean = false) {
         interactive.value = false
         callback?.let(manager::unregisterNetworkCallback)
         callback = null
-        model.environment(false, null)
+        model.background(locked)
     }
 
     override fun onPause() {
         resumed = false
         interactive.value = false
-        if (promptOwner == null) model.environment(false, null)
+        if (!unlocked()) detach(locked = true) else if (promptOwner == null) model.background()
         super.onPause()
     }
 
